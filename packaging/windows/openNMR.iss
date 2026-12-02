@@ -77,3 +77,24 @@ function RelaunchRequested: Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
 end;
+
+// Uninstall: your settings (%USERPROFILE%\.opennmr: plot styles, calibrations,
+// the update log) are kept unless you say otherwise, so a reinstall picks up
+// where you left off. Run by hand it asks once; the in-app Uninstall
+// (opennmr.uninstall) runs it silently and passes /REMOVESETTINGS=1 when the
+// user ticked the box. Your data (spectra, states, figures) is never touched.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Folder: String;
+  Remove: Boolean;
+begin
+  if CurUninstallStep <> usPostUninstall then Exit;
+  Folder := ExpandConstant('{%USERPROFILE}\.opennmr');
+  if not DirExists(Folder) then Exit;
+  if UninstallSilent then
+    Remove := ExpandConstant('{param:REMOVESETTINGS|0}') = '1'
+  else
+    Remove := MsgBox('Also delete your openNMR settings, plot styles and calibrations?' + #13#10 + Folder,
+                     mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+  if Remove then DelTree(Folder, True, True, True);
+end;

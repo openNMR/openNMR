@@ -57,7 +57,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import update, update_install
+from .. import uninstall, update, update_install
 from . import loader
 
 #: A start-up check is skipped if the last check was more recent than this.
@@ -237,6 +237,17 @@ class UpdatesPanel(QWidget):
         notebook.setWordWrap(True)
         notebook.setStyleSheet("color: gray;")
         layout.addWidget(notebook)
+
+        # Uninstall: always last, small, and never one click from done.
+        self.uninstall_button = QPushButton("Uninstall openNMR…")
+        self.uninstall_button.setToolTip(
+            "Remove openNMR from this computer. You are shown what goes and what stays, and "
+            "asked first. Your data (spectra, saved states, figures) is never touched.")
+        self.uninstall_button.clicked.connect(lambda: self._on_uninstall_clicked())
+        uninstall_row = QHBoxLayout()
+        uninstall_row.addWidget(self.uninstall_button)
+        uninstall_row.addStretch(1)
+        layout.addLayout(uninstall_row)
 
         self._show_last_upgrade_result()
 
@@ -431,6 +442,52 @@ class UpdatesPanel(QWidget):
         app = QApplication.instance()
         if app is not None:
             app.quit()
+
+    # -- uninstalling -----------------------------------------------------
+
+    def _plan_uninstall(self, remove_settings: bool):
+        return uninstall.plan_uninstall(self._kind, remove_settings=remove_settings)
+
+    def _launch_uninstall(self, plan) -> None:
+        uninstall.launch_uninstall(plan)
+
+    def _confirm_uninstall(self, plan) -> tuple:
+        """``(go ahead, also delete settings)``. A seam for tests."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Uninstall openNMR")
+        box.setText("Uninstall openNMR?\n\n" + plan.describe())
+        keep = QCheckBox("Also delete my settings, plot styles and calibrations")
+        keep.setToolTip("Leave this off to keep them: a later reinstall then picks up where you "
+                        "left off.")
+        box.setCheckBox(keep)
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        return box.exec() == QMessageBox.StandardButton.Yes, keep.isChecked()
+
+    def _on_uninstall_clicked(self) -> None:
+        plan = self._plan_uninstall(False)
+        if plan.manual:
+            self.status_label.setText(plan.message + (f"\n{plan.command}" if plan.command else ""))
+            if self._kind != "app" and plan.command:
+                self.command_edit.setText(plan.command)
+                self.command_row.show()
+            uninstall.discard_plan(plan)
+            return
+        go, settings = self._confirm_uninstall(plan)
+        uninstall.discard_plan(plan)
+        if not go:
+            self.status_label.setText("Nothing was removed.")
+            return
+        try:
+            plan = self._plan_uninstall(settings)
+            self._launch_uninstall(plan)
+        except (update_install.InstallError, OSError) as exc:
+            self.status_label.setText(f"openNMR could not start the uninstall, so nothing was "
+                                      f"removed ({exc}).")
+            return
+        self.status_label.setText("Uninstalling – openNMR will close.")
+        self._exit_app()
 
     def _on_install_clicked(self) -> None:
         result = self.last_result

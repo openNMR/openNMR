@@ -673,3 +673,7 @@ __all__ = [
     # one experiment as a Jupyter notebook
     "experiment_notebook", "write_experiment_notebook", "export_experiment_notebook",
 ]
+
+# Uninstall openNMR (dry run unless confirm=True) -- the same engine as
+# Settings > Updates > Uninstall and ``python -m opennmr.uninstall``.
+from ..uninstall import plan_uninstall, uninstall_opennmr
