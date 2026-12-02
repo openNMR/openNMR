@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from importlib import metadata
 
-_FALLBACK_VERSION = "0.12.6"
+_FALLBACK_VERSION = "0.13.0"
 
 try:
     __version__ = metadata.version("opennmr")
