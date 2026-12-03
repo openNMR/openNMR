@@ -24,11 +24,12 @@ from mpl_toolkits.axes_grid1 import axes_size
 from mpl_toolkits.axes_grid1.axes_divider import AxesDivider
 
 from . import inset as _generic_inset
+from . import lines as _lines
 from ..core.registry import find_gamma, NUC_label
 from ..core.spectrum import NMRSpectrum
 from ..processing.slicing import get_trace
 from .style import (setup_plotting, get_stack_colormap, get_contour_cmap, downsample_2d, save_figure,
-                    draw_positive_contours)
+                    draw_positive_contours, resolve_contour_colouring)
 
 
 # Absolute ceiling on how many points are handed to matplotlib's
@@ -73,6 +74,10 @@ _MAX_CONTOUR_POINTS = _EXSY_BENCHMARK_POINTS // 4
 # sensitive to losing rows, so the cap comes out of F2 first and only
 # touches F1 if F1 alone already exceeds the ceiling.
 _MIN_CAPPED_CONTOUR_X = 4096
+
+#: gid of the traces in an overlay's projection strips (each in its
+#: spectrum's colour, which a single "trace colour" must not repaint).
+OVERLAY_PROJECTION_GID = "opennmr-overlay-projection"
 
 #: Colour for negative-going contours. Teal, not red -- see the
 #: contour call in :func:`plot_2d_contour` for why.
@@ -1157,9 +1162,19 @@ def multi_plot(spectra: list[NMRSpectrum], layout="row", panel_kwargs=None, titl
         ax = fig.add_subplot(gs[r, c])
         kw = dict(shared_kwargs)
         kw.update(panel_kwargs[i])
-        plot_2d_contour(spectrum, ax=ax, fig=fig, fontsize=fontsize, **kw)
+        _fig, _ax, proj_axes = plot_2d_contour(spectrum, ax=ax, fig=fig, fontsize=fontsize, **kw)
+        ax.opennmr_projection_axes = proj_axes
         if titles is not None:
             ax.set_title(titles[i], fontsize=fontsize)
+            # The panel's contours answer to a line of the panel's name in
+            # Plot Style ▸ Lines (width, style), like an overlay's do.
+            try:
+                kind, value = resolve_contour_colouring(kw.get("colour_spectra"))
+            except ValueError:
+                kind, value = "default", None
+            swatch = value[0] if kind == "colors" else "black"
+            _lines.tag_contour_sets(ax, titles[i], colour=swatch,
+                                    linewidth=kw.get("contour_linewidth", 0.8))
         axes.append(ax)
 
     if not embedded:
@@ -1202,6 +1217,7 @@ def overlay_plot(spectra: list[NMRSpectrum], contour_fraction_x=0.25, contour_fr
                   tick_dir='in', tick_length=4, tick_width=1.0, tick_pad=4,
                   show_nQ_line=False, nQ=1, nQ_colors=None, insets=None,
                   show_projections=False, projection_size=0.5, projection_pad=0.1,
+                  projection_style=None,
                   ax=None, fig=None, save_fig=False, fig_name='nmr_2d_overlay',
                   save_format='png'):
     """Overlay 2-6 2D NMR spectra as line contours on one set of axes,
@@ -1223,6 +1239,17 @@ def overlay_plot(spectra: list[NMRSpectrum], contour_fraction_x=0.25, contour_fr
     the contours, one trace per spectrum in its own colour, each scaled to
     its own maximum like its contours. The strips are in
     ``ax.opennmr_projection_axes`` (``{"f1": ax or None, "f2": ...}``).
+
+    ``projection_style`` : per-strip appearance exactly as in
+    :func:`plot_2d_contour` -- ``{"f1": {...}, "f2": {...}}`` with any of
+    :data:`PROJECTION_STYLE_KEYS` (``color``, ``linewidth``, ``linestyle``,
+    ``size``, ``visible``). Without a ``color`` each trace takes its
+    spectrum's contour colour; a ``color`` is used for every trace.
+
+    Each spectrum's contours are tagged with its label (see
+    :func:`opennmr.plotting.lines.tag_contour_sets`), so Plot Style ▸ Lines
+    and :func:`~opennmr.plotting.lines.apply_line_styles` set their width
+    and style.
 
     Returns ``fig, ax``.
     """
@@ -1280,7 +1307,7 @@ def overlay_plot(spectra: list[NMRSpectrum], contour_fraction_x=0.25, contour_fr
         ax.contour(contour_x, contour_y, contour_data, colors=[colour], levels=thresvec,
                    linewidths=contour_linewidth)
         if label is not None:
-            ax.plot([], [], color=colour, label=label)
+            _lines.tag_contour_sets(ax, label, colour=colour, linewidth=contour_linewidth)
 
     ax.set_xlabel(_italic_label(labeltextx), fontsize=fontsize)
     if pseudo2d:
@@ -1362,15 +1389,21 @@ def overlay_plot(spectra: list[NMRSpectrum], contour_fraction_x=0.25, contour_fr
     ax.opennmr_projection_axes = {"f1": None, "f2": None}
     if show_projections not in (True, False, 'f1', 'f2'):
         raise ValueError("show_projections must be True, False, 'f1', or 'f2'")
-    if show_projections:
+    f2_style = projection_line_kwargs(projection_style, "f2")
+    f1_style = projection_line_kwargs(projection_style, "f1")
+    show_f2 = show_projections in (True, 'f2') and f2_style.pop("visible", True)
+    show_f1 = show_projections in (True, 'f1') and f1_style.pop("visible", True)
+    f2_size = f2_style.pop("size", projection_size)
+    f1_size = f1_style.pop("size", projection_size)
+    if show_f2 or show_f1:
         divider = AxesDivider(ax, xref=axes_size.Scaled(1), yref=axes_size.Scaled(1))
         ax.set_axes_locator(divider.new_locator(nx=0, ny=0))
         divider.set_aspect(False)
         strips = {}
-        if show_projections in (True, 'f2'):
-            strips["f2"] = divider.append_axes("top", projection_size, pad=projection_pad, sharex=ax)
-        if show_projections in (True, 'f1'):
-            strips["f1"] = divider.append_axes("left", projection_size, pad=projection_pad, sharey=ax)
+        if show_f2:
+            strips["f2"] = divider.append_axes("top", f2_size, pad=projection_pad, sharex=ax)
+        if show_f1:
+            strips["f1"] = divider.append_axes("left", f1_size, pad=projection_pad, sharey=ax)
         for strip in strips.values():
             strip.tick_params(axis='both', which='both', bottom=False, top=False, left=False,
                               right=False, labelbottom=False, labeltop=False, labelleft=False,
@@ -1385,11 +1418,13 @@ def overlay_plot(spectra: list[NMRSpectrum], contour_fraction_x=0.25, contour_fr
             if "f2" in strips:
                 proj = np.max(data, axis=0)
                 top = float(np.max(proj)) or 1.0
-                strips["f2"].plot(x_axis, proj / top, color=colour, linewidth=contour_linewidth)
+                strips["f2"].plot(x_axis, proj / top, gid=OVERLAY_PROJECTION_GID,
+                                  **{"color": colour, "linewidth": contour_linewidth, **f2_style})
             if "f1" in strips:
                 proj = np.max(data, axis=1)
                 top = float(np.max(proj)) or 1.0
-                strips["f1"].plot(proj / top, y_axis, color=colour, linewidth=contour_linewidth)
+                strips["f1"].plot(proj / top, y_axis, gid=OVERLAY_PROJECTION_GID,
+                                  **{"color": colour, "linewidth": contour_linewidth, **f1_style})
         if "f2" in strips:
             strips["f2"].set_ylim(-0.02, 1.08)
         if "f1" in strips:

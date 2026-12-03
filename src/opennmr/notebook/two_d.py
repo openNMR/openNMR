@@ -776,7 +776,7 @@ def _draw_2d_insets(parent_ax, fig, inset, default_data, plot_func, data_key):
         # inset's own placement logic. So this is refused outright
         # rather than producing a wrong figure -- an inset always has
         # show_projections=False.
-        if plot_func is NMR2Dplotter:
+        if plot_func is NMR2Dplotter or plot_func.__name__ == "NMR2D_overlay_plot":
             if spec.get("show_projections", False):
                 raise ValueError(
                     f"inset[{i}]: show_projections is not supported inside "
@@ -1491,7 +1491,9 @@ def NMR2D_overlay_plot(datasets, procno=1, f1l=0.0, f1r=0.0, f2l=0.0, f2r=0.0, h
                         equal_tickspacing=False, tick_number=None,
                         tick_dir='in', tick_length=4, tick_width=1.0, tick_pad=4,
                         show_nQ_line=False, nQ=1, nQ_colours=None,
-                        inset=None,
+                        inset=None, contour_linewidth=0.8,
+                        show_projections=False, projection_size=0.5, projection_pad=0.1,
+                        projection_style=None,
                         ax=None, fig=None, save_fig=False, fig_name='nmr_2d_overlay',
                         save_format='png'):
     """
@@ -1501,7 +1503,7 @@ def NMR2D_overlay_plot(datasets, procno=1, f1l=0.0, f1r=0.0, f2l=0.0, f2r=0.0, h
     :func:`NMR2D_multi_plot`'s side-by-side panels.
 
     Deliberately limited to plain single-colour line contours (no
-    colour-mapped/filled contours, no projections): with more than a
+    colour-mapped/filled contours): with more than a
     couple of overlaid spectra a colour-mapped contour is no longer
     easy to read at a glance, which is the entire point of an overlay
     plot. Use :func:`NMR2Dplotter`/:func:`NMR2D_multi_plot` if you
@@ -1538,6 +1540,26 @@ def NMR2D_overlay_plot(datasets, procno=1, f1l=0.0, f1r=0.0, f2l=0.0, f2r=0.0, h
     legend_kwargs : dict, optional
         Extra keyword arguments forwarded to ``ax.legend()`` (only
         used when ``labels`` is given).
+
+    contour_linewidth : float, optional
+        Width of every contour line (and of the projection traces).
+        Default 0.8. After drawing, ``opennmr.plotting.lines.apply_line_styles``
+        (and the GUI's Plot Style > Lines) can set each dataset's width and
+        style by its ``labels`` entry.
+
+    show_projections : bool or {'f1', 'f2'}, optional
+        Add the positive (maximum) F2 projection above and/or F1
+        projection left of the contours: one trace per dataset in its own
+        contour colour, each scaled to its own maximum. Default False.
+        The strips are in ``ax.opennmr_projection_axes``.
+
+    projection_size, projection_pad : float, optional
+        Strip size and gap (inches).
+
+    projection_style : dict, optional
+        ``{"f1": {...}, "f2": {...}}`` with any of ``color``, ``linewidth``,
+        ``linestyle``, ``size``, ``visible``, as for :func:`NMR2Dplotter`.
+        Without ``color`` each trace keeps its dataset's colour.
 
     x_offsets, y_offsets : list of float, optional
         Per-dataset shift applied to that dataset's F2 (x)/F1 (y) axis
@@ -1690,12 +1712,16 @@ def NMR2D_overlay_plot(datasets, procno=1, f1l=0.0, f1r=0.0, f2l=0.0, f2r=0.0, h
             ds, contour_fraction_x=contour_fraction_x, contour_fraction_y=contour_fraction_y,
             ncontourpts_x=ncontourpts_x, ncontourpts_y=ncontourpts_y, factor=factor, clevels=clevels,
         )
-        ax.contour(contour_x + dx, contour_y + dy, contour_spectrum, colors=[colour], levels=thresvec)
+        ax.contour(contour_x + dx, contour_y + dy, contour_spectrum, colors=[colour], levels=thresvec,
+                   linewidths=contour_linewidth)
         if label is not None:
             # A contour set has no direct legend handle; use an
             # invisible proxy line in the same colour, matplotlib's
-            # documented approach for legending a QuadContourSet.
-            ax.plot([], [], color=colour, label=label)
+            # documented approach for legending a QuadContourSet. It is
+            # also what Plot Style > Lines (and apply_line_styles) sets
+            # the contours' width and style through.
+            from opennmr.plotting.lines import tag_contour_sets
+            tag_contour_sets(ax, label, colour=colour, linewidth=contour_linewidth)
 
     divider = make_axes_locatable(ax)
 
@@ -1768,6 +1794,52 @@ def NMR2D_overlay_plot(datasets, procno=1, f1l=0.0, f1r=0.0, f2l=0.0, f2r=0.0, h
         for nq, colour in zip(nQ_list, nQ_colours):
             ax.plot(x_line, nq * x_line, linestyle='--', linewidth=1.5,
                      color=colour, alpha=0.8, zorder=10)
+
+    # ----- projections: one trace per dataset, in its contour colour -----
+    ax.opennmr_projection_axes = {"f1": None, "f2": None}
+    if show_projections not in (True, False, 'f1', 'f2'):
+        raise ValueError("show_projections must be True, False, 'f1', or 'f2'")
+    from opennmr.plotting.twod import (projection_line_kwargs, OVERLAY_PROJECTION_GID)
+    f2_style = projection_line_kwargs(projection_style, "f2")
+    f1_style = projection_line_kwargs(projection_style, "f1")
+    show_f2 = show_projections in (True, 'f2') and f2_style.pop("visible", True)
+    show_f1 = show_projections in (True, 'f1') and f1_style.pop("visible", True)
+    f2_size = f2_style.pop("size", projection_size)
+    f1_size = f1_style.pop("size", projection_size)
+    if show_f2 or show_f1:
+        from mpl_toolkits.axes_grid1 import axes_size
+        from mpl_toolkits.axes_grid1.axes_divider import AxesDivider
+        proj_divider = AxesDivider(ax, xref=axes_size.Scaled(1), yref=axes_size.Scaled(1))
+        ax.set_axes_locator(proj_divider.new_locator(nx=0, ny=0))
+        proj_divider.set_aspect(False)
+        strips = {}
+        if show_f2:
+            strips["f2"] = proj_divider.append_axes("top", f2_size, pad=projection_pad, sharex=ax)
+        if show_f1:
+            strips["f1"] = proj_divider.append_axes("left", f1_size, pad=projection_pad, sharey=ax)
+        for strip in strips.values():
+            strip.tick_params(axis='both', which='both', bottom=False, top=False, left=False,
+                              right=False, labelbottom=False, labeltop=False, labelleft=False,
+                              labelright=False)
+            for spine in ('top', 'right', 'bottom', 'left'):
+                strip.spines[spine].set_visible(False)
+        for ds, colour, dx, dy in zip(datasets, resolved_colours, x_offsets, y_offsets):
+            data = np.asarray(ds["spectrum"], dtype=np.float64)
+            x_axis = np.asarray(ds["x_ppm"], dtype=float) + dx
+            y_axis = np.asarray(ds["y_index"] if ds["pseudo_2d"] else ds["y_ppm"], dtype=float) + dy
+            if "f2" in strips:
+                proj = np.max(data, axis=0)
+                strips["f2"].plot(x_axis, proj / (float(np.max(proj)) or 1.0), gid=OVERLAY_PROJECTION_GID,
+                                  **{"color": colour, "linewidth": contour_linewidth, **f2_style})
+            if "f1" in strips:
+                proj = np.max(data, axis=1)
+                strips["f1"].plot(proj / (float(np.max(proj)) or 1.0), y_axis, gid=OVERLAY_PROJECTION_GID,
+                                  **{"color": colour, "linewidth": contour_linewidth, **f1_style})
+        if "f2" in strips:
+            strips["f2"].set_ylim(-0.02, 1.08)
+        if "f1" in strips:
+            strips["f1"].set_xlim(1.08, -0.02)
+        ax.opennmr_projection_axes.update(strips)
 
     if labels is not None:
         ax.legend(**(legend_kwargs or {}))

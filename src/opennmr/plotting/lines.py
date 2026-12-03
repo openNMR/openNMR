@@ -35,7 +35,11 @@ import matplotlib.colors as mcolors
 from matplotlib.lines import Line2D
 
 __all__ = ["LINESTYLES", "linestyle_name", "normalise_linestyle", "data_lines",
-           "apply_line_styles", "line_key"]
+           "apply_line_styles", "line_key", "tag_contour_sets", "CONTOUR_PROXY_GID"]
+
+#: gid of the empty, labelled ``Line2D`` that stands for a contour set in
+#: Plot Style ▸ Lines and in a legend (see :func:`tag_contour_sets`).
+CONTOUR_PROXY_GID = "opennmr-contour-proxy"
 
 #: Line styles offered, (display name, matplotlib value). "None" keeps
 #: only the markers (a scatter-style trace).
@@ -105,6 +109,27 @@ def _remember_base(line) -> None:
             default = tuple(rcParams["lines.dashed_pattern"])
             if tuple(dashes[1]) != default:
                 line._opennmr_base_ls = (dashes[0], tuple(dashes[1]))
+
+
+def tag_contour_sets(ax, label, *, colour="black", linewidth=0.8, add_proxy=True):
+    """Make the contour lines drawn so far on ``ax`` that are not yet
+    tagged follow the line named ``label``.
+
+    Contours are ``LineCollection``-like artists, not ``Line2D``, so on
+    their own Plot Style ▸ Lines could neither list nor restyle them. An
+    empty ``Line2D`` carrying ``label`` (the same one a legend uses) stands
+    for them: it is what the Lines section lists, and
+    :func:`apply_line_styles` copies its width and style onto every
+    contour set tagged with the same label. ``add_proxy=False`` when such a
+    line already exists. Returns the proxy (or ``None``)."""
+    from matplotlib.contour import ContourSet
+    for coll in ax.collections:
+        if isinstance(coll, ContourSet) and getattr(coll, "_opennmr_line_label", None) is None:
+            coll._opennmr_line_label = label
+    if not add_proxy:
+        return None
+    proxy, = ax.plot([], [], color=colour, linewidth=linewidth, label=label, gid=CONTOUR_PROXY_GID)
+    return proxy
 
 
 def line_key(label: str | None, axes_index: int, position: int) -> str:
@@ -197,7 +222,26 @@ def apply_line_styles(figure, scale: float = 1.0, overrides: dict | None = None,
                 line._opennmr_applied_ls = style
                 changed += 1
         if info["key"].startswith("label:"):
-            by_label[info["key"][6:]] = (width, style)
+            by_label[info["key"][6:]] = (width, style, info["base_linestyle"])
+    # Contour sets standing behind a labelled line (see tag_contour_sets).
+    for ax in _axes_of(figure):
+        for coll in ax.collections:
+            target = by_label.get(getattr(coll, "_opennmr_line_label", None))
+            if target is None:
+                continue
+            width, style, base_style = target
+            if not hasattr(coll, "_opennmr_base_ls"):
+                coll._opennmr_base_ls = coll.get_linestyle()
+            current = coll.get_linewidth()
+            current = float(current[0]) if len(current) else None
+            if current is None or abs(current - width) > 1e-12:
+                coll.set_linewidth(width)
+                changed += 1
+            wanted = style if style != base_style else None
+            if getattr(coll, "_opennmr_applied_ls", None) != wanted:
+                coll.set_linestyle(wanted if wanted is not None else coll._opennmr_base_ls)
+                coll._opennmr_applied_ls = wanted
+                changed += 1
     legends = [ax.get_legend() for ax in _axes_of(figure)] + list(getattr(figure, "legends", []))
     for legend in legends:
         if legend is None:
@@ -207,7 +251,7 @@ def apply_line_styles(figure, scale: float = 1.0, overrides: dict | None = None,
             target = by_label.get(text.get_text())
             if target is None or not isinstance(handle, Line2D):
                 continue
-            width, style = target
+            width, style, _base = target
             if legend_widths and abs(float(handle.get_linewidth()) - width) > 1e-12:
                 handle.set_linewidth(width)
                 changed += 1

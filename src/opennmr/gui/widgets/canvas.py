@@ -1704,6 +1704,9 @@ class MplCanvas(QWidget):
         #: reason.
         self._overlay_spectra: list = []
         self._overlay_kwargs: dict = {}
+        #: Side-by-side 2D panels' spectra, labels and keywords, kept so a
+        #: contour line width / colour or projection style can rebuild them.
+        self._panels_2d: dict | None = None
         self._panel_axes: list = []
         self._spectrum_panels: list = []         # Compare > Panels: one Axes per panel
         self._spectrum_panel_groups: list = []   # ... and the spectra (indices) it holds
@@ -3287,14 +3290,12 @@ class MplCanvas(QWidget):
                 current[key] = value
         if current.get("visible") is True:
             current.pop("visible")  # shown is the default: keep the dict minimal
-        if self._contour_spectrum is not None:
-            self._redraw_contour(preserve_view=True)
+        self._redraw_2d_for_style()
 
     def reset_projection_style(self, dimension: str | None = None) -> None:
         for dim in (("f1", "f2") if dimension is None else (dimension,)):
             self._projection_style[dim] = {}
-        if self._contour_spectrum is not None:
-            self._redraw_contour(preserve_view=True)
+        self._redraw_2d_for_style()
 
     def _projection_mode_kwargs(self) -> dict:
         return {"projection_mode": self._projection_mode}
@@ -3327,10 +3328,53 @@ class MplCanvas(QWidget):
         return "crimson" if self.external_projection(dimension) is not None else "black"
 
     def _projection_dimension_of(self, ax) -> str | None:
-        for dim in ("f2", "f1"):
-            if ax is not None and ax is self._proj_axes.get(dim):
-                return dim
+        if ax is None:
+            return None
+        strip_sets = [self._proj_axes]
+        if self._panels_2d is not None:
+            strip_sets += [getattr(panel, "opennmr_projection_axes", None) or {}
+                           for panel in self._panel_axes]
+        for strips in strip_sets:
+            for dim in ("f2", "f1"):
+                if ax is strips.get(dim):
+                    return dim
         return None
+
+    def _showing_2d_comparison(self) -> bool:
+        """Compare's 2D overlay or side-by-side panels are on screen."""
+        return bool(self._overlay_spectra) or self._panels_2d is not None
+
+    def _redraw_2d_comparison(self) -> bool:
+        """Rebuild Compare's 2D overlay or side-by-side panels with the
+        canvas's current contour and projection style, keeping the zoom.
+        Their contours and strips are built with the style, so (as for a
+        single 2D, see :meth:`_redraw_contour`) it cannot be set on what
+        is already drawn. ``False`` if neither is showing."""
+        if self._overlay_spectra:
+            redraw = lambda: self.show_2d_overlay(  # noqa: E731
+                self._overlay_spectra, self._overlay_labels, **self._overlay_kwargs)
+        elif self._panels_2d is not None:
+            held = self._panels_2d
+            redraw = lambda: self.show_2d_panels(  # noqa: E731
+                held["spectra"], held["labels"], **held["kwargs"])
+        else:
+            return False
+        limits = [(ax.get_xlim(), ax.get_ylim()) for ax in self._panel_axes]
+        redraw()
+        if len(limits) == len(self._panel_axes):
+            for ax, (xlim, ylim) in zip(self._panel_axes, limits):
+                ax.set_xlim(xlim)
+                ax.set_ylim(ylim)
+            self.canvas.draw_idle()
+        return True
+
+    def _redraw_2d_for_style(self) -> None:
+        """Redraw whatever 2D is on screen after a contour / projection
+        style change (single 2D, or Compare's overlay / panels)."""
+        if self._contour_spectrum is not None:
+            self._redraw_contour(preserve_view=True)
+        else:
+            self._redraw_2d_comparison()
 
     def _prompt_projection_style(self, dimension: str) -> None:
         """The right-click "Projection Style…" dialog for one strip.
@@ -3345,14 +3389,12 @@ class MplCanvas(QWidget):
             dims = ("f1", "f2") if dialog.apply_to_both() else (dimension,)
             for dim in ("f1", "f2"):
                 self._projection_style[dim] = dict(style if dim in dims else before[dim])
-            if self._contour_spectrum is not None:
-                self._redraw_contour(preserve_view=True)
+            self._redraw_2d_for_style()
 
         dialog.changed.connect(preview)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             self._projection_style = before
-            if self._contour_spectrum is not None:
-                self._redraw_contour(preserve_view=True)
+            self._redraw_2d_for_style()
             return
         preview()
 
@@ -3950,6 +3992,7 @@ class MplCanvas(QWidget):
         self._overlay_spectra = []
         self._overlay_labels = None
         self._overlay_kwargs = {}
+        self._panels_2d = None
         # Side-by-side 2D panels (Compare): their Axes and the limits
         # each was drawn at, which is how a zoom is recognised for
         # "Add inset from zoom".
@@ -5355,7 +5398,7 @@ class MplCanvas(QWidget):
         # the plot style of the projections by right clicking the
         # projection specifically".
         strip = (self._projection_dimension_of(self._last_right_click_axes)
-                 if self._contour_spectrum is not None else None)
+                 if (self._contour_spectrum is not None or self._showing_2d_comparison()) else None)
         if strip is not None:
             name = "F2 (top)" if strip == "f2" else "F1 (left)"
             strip_action = menu.addAction(f"{name} Projection Style…")
@@ -6806,6 +6849,10 @@ class MplCanvas(QWidget):
                 self._draw_dosy(preserve_view=True)
             elif self._contour_spectrum is not None:
                 self._redraw_contour(preserve_view=True)
+            else:
+                # Compare's 2D overlay / panels: same reason, and they were
+                # the ones left showing the old width and colour.
+                self._redraw_2d_comparison()
         if trace_color is not None:
             self._trace_color = trace_color
             # Unlike the axis furniture below, a trace colour lives on
@@ -6814,8 +6861,12 @@ class MplCanvas(QWidget):
             # way every other setting here does.
             for ax in self.figure.get_axes():
                 for line in ax.lines:
+                    # A contour's legend stand-in and an overlay's projection
+                    # traces carry their spectrum's colour, not the trace colour.
                     if line.get_gid() not in (self._BASELINE_PREVIEW_GID,
-                                               self._BASELINE_GHOST_GID):
+                                               self._BASELINE_GHOST_GID,
+                                               plotting.lines.CONTOUR_PROXY_GID,
+                                               plotting.twod.OVERLAY_PROJECTION_GID):
                         line.set_color(trace_color)
 
         # A figure drawn by someone else (Simulate, Integrate ▸ DNP) reads
@@ -8806,7 +8857,8 @@ class MplCanvas(QWidget):
         self.clear()  # already leaves self.ax as a fresh, single subplot
         self._overlay_spectra = list(spectra)
         self._overlay_labels = list(labels) if labels is not None else None
-        self._overlay_kwargs = {"insets": insets, "factor": factor, "clevels": clevels}
+        self._overlay_kwargs = {"insets": insets, "factor": factor, "clevels": clevels,
+                                "projections": projections}
         levels = {"factor": factor or self._CONTOUR_FACTOR_DEFAULT,
                   "clevels": clevels or self._CONTOUR_CLEVELS_DEFAULT}
         entries = self._assign_series("overlay_2d", [
@@ -8819,6 +8871,7 @@ class MplCanvas(QWidget):
             colours=[entry.colour for entry in entries], insets=insets,
             fontsize=self._AXIS_LABELSIZE, contour_linewidth=self._contour_linewidth,
             show_projections=bool(projections),
+            **self._projection_style_kwargs(),
             **levels, **self._contour_fraction_kwargs())
         strips = getattr(self.ax, "opennmr_projection_axes", None) or {}
         self._proj_axes = {"f1": strips.get("f1"), "f2": strips.get("f2")}
@@ -8856,6 +8909,10 @@ class MplCanvas(QWidget):
         self._enter_plot_kind("2d")   # its saved default style (Plot Style ▸ Per-type)
         self.clear()
         self._clear_figure()
+        self._panels_2d = {"spectra": list(spectra), "labels": list(labels) if labels is not None else None,
+                           "kwargs": {"layout": layout, "projections": projections,
+                                      "link_axes": link_axes, "insets": insets, "factor": factor,
+                                      "clevels": clevels, "panel_labels": panel_labels}}
         n = len(spectra)
         insets = list(insets) if insets is not None else [None] * n
         levels = {"factor": factor or self._CONTOUR_FACTOR_DEFAULT,
@@ -8866,7 +8923,7 @@ class MplCanvas(QWidget):
             show_projections=projections, square_aspect=True,
             fontsize=self._AXIS_LABELSIZE, tick_length=self._TICK_LENGTH,
             tick_width=self._TICK_WIDTH, contour_linewidth=self._contour_linewidth,
-            colour_spectra=self._contour_colour,
+            colour_spectra=self._contour_colour, **self._projection_style_kwargs(),
             **levels, **self._contour_fraction_kwargs(), **self._nq_line_kwargs())
         self.ax = axes[0]
         same_f1 = len({bool(sp.is_pseudo_2d) for sp in spectra}) == 1
