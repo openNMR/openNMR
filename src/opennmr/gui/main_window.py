@@ -41,6 +41,7 @@ from . import report_format
 from .screen_fit import install_screen_fit
 from .widgets.report_label import ReportLabel, palette_colours
 from .widgets.notes_editor import ExperimentNotesEditor
+from .widgets.sample_info_table import SampleInfoTable
 from .widgets.advice_box import AdviceBox
 from .widgets.side_drawer import SideDrawer
 from .widgets.field_input import link_field
@@ -66,6 +67,9 @@ from ..notebook import pfg_score_check as nb_pfg_score_check
 from ..notebook import pfg_lineshapes as nb_pfg_lineshapes
 from ..notebook import pfg_selection as nb_pfg_selection
 from ..notebook import fit_transfer as nb_fit_transfer
+from ..notebook import kinetic_models as nb_kinetic_models
+from ..notebook import fit_workflow as nb_fit_workflow
+from ..notebook import sample_info as nb_sample_info
 from ..notebook import fit_advice as nb_fit_advice
 from ..notebook import multiplet_analysis as nb_multiplets
 from ..notebook import relaxometry as nb_relaxometry
@@ -1208,7 +1212,14 @@ class MainWindow(QMainWindow):
         notes_panel = QWidget()
         notes_layout = QVBoxLayout(notes_panel)
         notes_layout.setContentsMargins(6, 0, 4, 0)
-        notes_layout.addWidget(self.notes_editor)
+        notes_split = QSplitter(Qt.Orientation.Vertical)
+        notes_split.setChildrenCollapsible(False)
+        notes_split.addWidget(self.notes_editor)
+        notes_split.addWidget(self.sample_info_table)
+        notes_split.setStretchFactor(0, 2)
+        notes_split.setStretchFactor(1, 1)
+        notes_split.setSizes([400, 200])
+        notes_layout.addWidget(notes_split)
         # The plot views, or -- while the Periodic Table tile is open --
         # the periodic table in their place.
         self.plot_stack = QStackedWidget()
@@ -2895,6 +2906,13 @@ class MainWindow(QMainWindow):
         self.notes_editor = ExperimentNotesEditor()
         self.notes_editor.saved.connect(self._on_notes_saved)
         self.notes_editor.failed.connect(self._on_notes_save_failed)
+        # The sample-information table, under the title (2/3 : 1/3).
+        self.sample_info_table = SampleInfoTable(
+            other_spectra=lambda: [(self.session.label(i), sp)
+                                   for i, sp in enumerate(self.session.spectra)])
+        self.sample_info_table.saved.connect(self._on_sample_info_saved)
+        self.sample_info_table.failed.connect(self._on_notes_save_failed)
+        self.sample_info_table.changed.connect(lambda _s: self._refresh_compare_sample_info())
         # What is shown: the same experiments as a tree, each with its
         # type, a spectrum's fits beneath it and a multi-spectrum fit as a
         # group (explicit user request, 2026-11-13). The list stays the
@@ -2930,8 +2948,8 @@ class MainWindow(QMainWindow):
         # through the model. A pending edit is saved before its row goes.
         list_model = self.spectrum_list.model()
         list_model.rowsInserted.connect(self._on_open_rows_inserted)
-        list_model.rowsAboutToBeRemoved.connect(lambda *_: self.notes_editor.flush())
-        list_model.modelAboutToBeReset.connect(self.notes_editor.flush)
+        list_model.rowsAboutToBeRemoved.connect(self._flush_title_and_sample_info)
+        list_model.modelAboutToBeReset.connect(self._flush_title_and_sample_info)
         list_model.rowsRemoved.connect(self._on_open_rows_removed)
         list_model.modelReset.connect(self._on_open_rows_removed)
 
@@ -3157,6 +3175,20 @@ class MainWindow(QMainWindow):
             "which scales each spectrum to its own maximum.")
         self.compare_common_scale_check.toggled.connect(lambda _on: self._on_compare_controls_changed())
         compare_form.addRow("", self.compare_common_scale_check)
+
+        self.compare_sample_info_check = QCheckBox("Show sample information")
+        self.compare_sample_info_check.setChecked(True)
+        self.compare_sample_info_check.setToolTip(
+            "Write each spectrum's sample information (Title / notes panel ▸ "
+            "Sample information) on the figure, in that spectrum's colour.")
+        self.compare_sample_info_check.toggled.connect(lambda _on: self._refresh_compare_sample_info())
+        compare_form.addRow("", self.compare_sample_info_check)
+        self.compare_sample_info_diff_check = QCheckBox("only what differs between them")
+        self.compare_sample_info_diff_check.setChecked(True)
+        self.compare_sample_info_diff_check.setToolTip(
+            "Leave out parameters that have the same value in every compared spectrum.")
+        self.compare_sample_info_diff_check.toggled.connect(lambda _on: self._refresh_compare_sample_info())
+        compare_form.addRow("", self.compare_sample_info_diff_check)
 
         controls_layout.addLayout(compare_form)
 
@@ -3689,6 +3721,7 @@ class MainWindow(QMainWindow):
         self.pnmr_panel.shutdown()
         # And an edit to the title/notes still inside its save delay.
         self.notes_editor.flush()
+        self.sample_info_table.flush()
         # And the last processing change, if it is still inside the
         # sidecar's debounce: without this it (and its log entry) was
         # lost whenever the window closed less than 0.8 s after it.
@@ -10016,6 +10049,9 @@ class MainWindow(QMainWindow):
                 shared_scale=self.compare_common_scale_check.isChecked(),
                 legend_labels=[self._compare_legend_name(row) for row in plot_rows],
                 series_keys=keys, series_renameable=True)
+            self._compare_sample_info_rows = list(plot_rows)
+            self._compare_sample_info_refresh = self._refresh_compare_sample_info_now
+            self._refresh_compare_sample_info_now()
             if switch_tab:
                 self.canvas_tabs.setCurrentWidget(self.compare_canvas)
             # show_compare always resets the canvas's own selection
@@ -18408,17 +18444,24 @@ class MainWindow(QMainWindow):
         for key, keep in self.keep_fit_buttons.items():
             if keep is not None and key != "pnmr":
                 self.copy_fit_buttons[key] = self._make_copy_fit_button(key)
+        # One obvious way to begin any fit: use the fit already made here, make
+        # a new one, or base a new one on another dataset's fit.
+        self.fit_start_buttons = {}
+        for key, keep in self.keep_fit_buttons.items():
+            if keep is not None and key != "pnmr":
+                self.fit_start_buttons[key] = self._make_fit_start_button(key)
         for key, keep in self.keep_fit_buttons.items():
             if keep is None:
                 continue
             extra = self.copy_fit_buttons.get(key)
+            start = self.fit_start_buttons.get(key)
             if key == "isotropic":
-                others = [self.save_fit_values_buttons.get(key), extra,
+                others = [start, self.save_fit_values_buttons.get(key), extra,
                           self.spectral_fit_correlation_button, self.export_fit_report_button,
                           self.export_isotropic_pseudo2d_button]
                 self._group_fit_buttons(keep, others, "This fit")
             else:
-                self._group_fit_buttons(keep, [self.save_fit_values_buttons.get(key), extra],
+                self._group_fit_buttons(keep, [start, self.save_fit_values_buttons.get(key), extra],
                                         "This fit", gather_row=True)
         # Any plot showing a simulation offers to keep it (explicit user
         # request: simulations in Open experiments, to compare).
@@ -19887,6 +19930,63 @@ class MainWindow(QMainWindow):
         button.clicked.connect(lambda: self._keep_panel_fit(key))
         layout.insertWidget(layout.indexOf(anchor) + 1, button)
         return button
+
+    #: Fit section key -> the ``fit_workflow`` kind it is looked up under.
+    _FIT_START_KINDS = {"isotropic": "peaks"}
+
+    def _make_fit_start_button(self, key: str) -> QPushButton:
+        """"Fit Starting Point ▾": the same three choices at the top of every
+        fit -- the fit already made on this dataset, a new fit, or a new fit
+        based on another dataset's fit (explicit user request, 2026-12-11: simple
+        and obvious, not a large number of buttons)."""
+        button = QPushButton("Start From… ▾")
+        button.setToolTip(
+            "How to begin this fit: use the one already made on this dataset, make a new one, "
+            "or make a new one starting from the fit of another open dataset.")
+        menu = QMenu(button)
+        menu.aboutToShow.connect(lambda m=menu, k=key: self._fill_fit_start_menu(m, k))
+        button.setMenu(menu)
+        return button
+
+    def _fill_fit_start_menu(self, menu, key: str) -> None:
+        menu.clear()
+        row = self._selected_index()
+        kind = self._FIT_START_KINDS.get(key, key)
+        if row is None:
+            menu.addAction("Select a dataset first").setEnabled(False)
+            return
+        spectrum = self.session.spectra[row]
+        others = [(self.session.label(i), sp) for i, sp in enumerate(self.session.spectra)
+                  if i != row]
+        for option in nb_fit_workflow.fit_start_options(spectrum, others, kind):
+            action = menu.addAction(option["label"])
+            action.triggered.connect(
+                lambda _c=False, o=option, k=key, r=row, kd=kind, ot=others:
+                self._on_fit_start_chosen(o, k, r, ot))
+
+    def _on_fit_start_chosen(self, option: dict, key: str, row: int, others) -> None:
+        self._select_single_row(row)
+        if option["key"] == "existing":
+            # Selecting the dataset brings its stored fit back into the panel.
+            self._show_side_tab("Fit")
+            self.statusBar().showMessage("Showing the fit already made on this dataset.", 6000)
+        elif option["key"] == "new":
+            panel = self._fit_panels().get(key)
+            if panel is not None and hasattr(panel, "clear_result"):
+                panel.clear_result()
+            self._show_side_tab("Fit")
+            self.statusBar().showMessage(
+                "New fit: the panel's own starting values are used – press its Fit button.", 6000)
+        else:
+            label, source = others[option["source"]]
+            source_row = self._row_of_spectrum(source)
+            if source_row < 0:
+                return
+            try:
+                self._copy_slice_fit_to(source_row, key, row, run=False)
+            except Exception as exc:  # noqa: BLE001 -- told, not raised
+                QMessageBox.information(self, "Start from another fit",
+                                        f"That fit could not be used as a starting point:\n\n{exc}")
 
     def _make_copy_fit_button(self, key: str) -> QPushButton:
         """"Copy Fit To…" for fit section ``key``: this fit as the starting
@@ -23514,11 +23614,9 @@ class MainWindow(QMainWindow):
         self.custom_equation_edit = QLineEdit()
         self.custom_equation_edit.setPlaceholderText("e.g. A*exp(-x/T1)+C")
         self.custom_equation_edit.setToolTip(
-            "A formula in 'x' (the delay/b-value) and any other names "
-            "you choose – every other name becomes a fitted "
-            "parameter, in the order it first appears here. Parsed "
-            "with sympy; standard functions (exp, log, sin, sqrt, "
-            "...) are available by name."
+            "A formula in 'x' (the delay/b-value/time/temperature) and any other "
+            "names you choose – every other name becomes a fitted parameter, in "
+            "the order it first appears here.\n" + processing_relaxation.EQUATION_HELP
         )
         self.custom_equation_edit.textChanged.connect(self._on_custom_equation_changed)
         relax_form.addRow(self.custom_equation_row_label, self.custom_equation_edit)
@@ -23526,6 +23624,24 @@ class MainWindow(QMainWindow):
         self.custom_params_label = QLabel("")
         self.custom_params_label.setWordWrap(True)
         relax_form.addRow("", self.custom_params_label)
+
+        # The kinetic equation library: picking one types its equation into
+        # the box above (still editable), so nobody has to remember them.
+        self.custom_library_row_label = QLabel("Equation library:")
+        self.custom_library_combo = QComboBox()
+        self._narrow_combo(self.custom_library_combo)
+        self.custom_library_combo.setToolTip(
+            "Ready-made equations for kinetics and transport (reaction orders, "
+            "consecutive and reversible steps, Avrami, solid-state diffusion, "
+            "Arrhenius/Eyring, Michaelis–Menten…). Choosing one fills the "
+            "equation box, which you can then edit.")
+        self._populate_equation_library()
+        self.custom_library_combo.activated.connect(self._on_equation_library_chosen)
+        relax_form.addRow(self.custom_library_row_label, self.custom_library_combo)
+        self.custom_library_note = QLabel("")
+        self.custom_library_note.setWordWrap(True)
+        self.custom_library_note.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        relax_form.addRow("", self.custom_library_note)
 
         # --- Generalised N-component diffusion ---------------------
         self.diffusion_components_row_label = QLabel("Components:")
@@ -27859,6 +27975,7 @@ class MainWindow(QMainWindow):
         for widget in (
             self.custom_equation_row_label, self.custom_equation_edit,
             self.custom_params_label, self.custom_p0_row_label, self.custom_p0_edit,
+            self.custom_library_row_label, self.custom_library_combo, self.custom_library_note,
         ):
             widget.setVisible(is_custom)
         for widget in (self.diffusion_components_row_label, self.diffusion_components_spin,
@@ -28474,6 +28591,34 @@ class MainWindow(QMainWindow):
             return {}
         return io_bruker.acquisition_constants(self.session.spectra[index])
 
+    def _populate_equation_library(self) -> None:
+        """Fill the library combo: a prompt, then every kinetic model under
+        its (unselectable) category heading."""
+        combo = self.custom_library_combo
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("Choose a ready-made equation…", None)
+        last = None
+        for entry in nb_kinetic_models.list_kinetic_models():
+            if entry["category"] != last:
+                last = entry["category"]
+                combo.addItem(f"— {last} —", None)
+                combo.model().item(combo.count() - 1).setEnabled(False)
+            combo.addItem("   " + entry["label"], entry["key"])
+        combo.blockSignals(False)
+
+    def _on_equation_library_chosen(self, _index: int) -> None:
+        key = self.custom_library_combo.currentData()
+        if not key:
+            return
+        entry = nb_kinetic_models.KINETIC_MODELS[key]
+        self.custom_p0_edit.clear()
+        self.custom_equation_edit.setText(entry["equation"])
+        self.custom_library_note.setText(
+            f"x = {entry['x_means']}. {entry['description']}")
+        self.statusBar().showMessage(
+            f"Equation set to “{entry['label']}” – edit it or press Fit Curve.", 6000)
+
     def _on_custom_equation_changed(self, text: str) -> None:
         """Live preview of the parameters :func:`_build_custom_relaxation_model`
         would detect from the equation typed so far -- lets a typo or a
@@ -28486,17 +28631,17 @@ class MainWindow(QMainWindow):
         if not text:
             self.custom_params_label.setText("")
             return
-        try:
-            spec = processing_relaxation.build_custom_model(
-                text, constants=self._fit_equation_constants())
-        except ValueError as exc:
-            self.custom_params_label.setText(f"Error: {exc}")
+        checked = nb_kinetic_models.check_equation(text, constants=self._fit_equation_constants())
+        if not checked["ok"]:
+            self.custom_params_label.setText(f"Error: {checked['error']}")
             return
-        message = f"Parameters (in order): {', '.join(spec['params'])}"
-        used = spec.get("constants") or {}
+        message = f"Parameters (in order): {', '.join(checked['params'])}"
+        used = checked["used_constants"]
         if used:
             message += "  |  from the data: " + ", ".join(
                 f"{name}={value:g}" for name, value in sorted(used.items()))
+        if checked["warnings"]:
+            message += "\n" + " ".join(checked["warnings"])
         self.custom_params_label.setText(message)
 
     def _build_custom_relaxation_model(self) -> dict:
@@ -28564,7 +28709,10 @@ class MainWindow(QMainWindow):
     #: Only times: a b-value has no comparable prefix convention (see
     #: :func:`opennmr.processing.relaxation.format_diffusion_value`),
     #: so a diffusion fit ignores this entirely.
-    _DELAY_UNITS = (("s", 1.0), ("ms", 1e-3), ("µs", 1e-6))
+    _DELAY_UNITS = (("s", 1.0), ("ms", 1e-3), ("µs", 1e-6),
+                    # Appended (saved states hold the factor, not the position):
+                    # kinetics runs for minutes and hours.
+                    ("min", 60.0), ("h", 3600.0))
 
     #: Milliseconds, by explicit request -- the unit relaxation delays
     #: are actually written and discussed in. Applied to a *new*
@@ -34477,6 +34625,51 @@ class MainWindow(QMainWindow):
                 self.notes_editor.edit.setFocus()
         else:
             self.notes_editor.flush()
+            self.sample_info_table.flush()
+
+    def _flush_title_and_sample_info(self, *_args) -> None:
+        """Save pending title and sample-information edits (a bound method,
+        not a lambda, so the connection dies with the window)."""
+        self.notes_editor.flush()
+        self.sample_info_table.flush()
+
+    def _on_sample_info_saved(self, spectrum, where: str) -> None:
+        self.statusBar().showMessage(f"Sample information saved to {where}", 4000)
+        row = self._row_of_spectrum(spectrum)
+        history = self._history_info(row).get("history") if row >= 0 else None
+        if history is not None:
+            text = "Sample information edited: " + (
+                "; ".join(f"{n} = {v}" for n, v in nb_sample_info.sample_info(spectrum))[:200] or "(cleared)")
+            entries = history["entries"]
+            if entries and entries[-1].get("kind") == "sample_info":
+                entries[-1]["text"] = text
+                entries[-1]["updated"] = io_history._stamp(None)
+            else:
+                io_history.add_event(history, text, kind="sample_info")
+            self._write_history(row)
+
+    def _refresh_compare_sample_info_now(self) -> None:
+        """Draw (or clear) the sample-information key on the Compare figure,
+        one block per compared spectrum in that spectrum's colour."""
+        rows = getattr(self, "_compare_sample_info_rows", None) or []
+        blocks = []
+        if self.compare_sample_info_check.isChecked():
+            entries = [self.compare_list.item(r).data(Qt.ItemDataRole.UserRole) for r in rows
+                       if self.compare_list.item(r) is not None]
+            colours = self._compare_colours_for([{"index": e[0]} for e in entries])
+            for r, entry, colour in zip(rows, entries, colours):
+                if not 0 <= entry[0] < len(self.session.spectra):
+                    continue
+                blocks.append((self._compare_legend_name(r),
+                               nb_sample_info.sample_info(self.session.spectra[entry[0]]), colour))
+        self.compare_canvas.set_sample_info_key(
+            blocks, only_differing=self.compare_sample_info_diff_check.isChecked())
+
+    def _refresh_compare_sample_info(self) -> None:
+        """Redraw Compare's sample-information key (if Compare is showing one)."""
+        hook = getattr(self, "_compare_sample_info_refresh", None)
+        if callable(hook):
+            hook()
     # ---- the Open experiments tree ----------------------------------------
 
     def _schedule_tree_refresh(self) -> None:
@@ -34978,6 +35171,8 @@ class MainWindow(QMainWindow):
         row = self.spectrum_list.currentRow()
         self.notes_editor.set_spectrum(
             self.session.spectra[row] if 0 <= row < len(self.session) else None)
+        self.sample_info_table.set_spectrum(
+            self.session.spectra[row] if 0 <= row < len(self.session) else None)
         if not 0 <= row < len(self.session):
             self.cpmg_panel.set_source(None)
             self.shear_panel.set_source(None)
@@ -35026,6 +35221,7 @@ class MainWindow(QMainWindow):
         # The title/notes box follows the selection (and a reprocess to
         # another procno, which has its own Bruker title).
         self.notes_editor.set_spectrum(spectrum)
+        self.sample_info_table.set_spectrum(spectrum)
         self.cpmg_panel.set_source(spectrum, self.session.label(row))
         self.shear_panel.set_source(spectrum, self.session.label(row))
         self.amat_filter_panel.set_source(spectrum, self.session.label(row))

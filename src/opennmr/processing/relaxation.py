@@ -405,6 +405,161 @@ def evaluate_expression(expression: str, constants: dict | None = None) -> dict:
             "used": {str(symbol): float(val) for symbol, val in substitutions.items()}}
 
 
+#: Names sympy would otherwise read as a *function or constant* (``beta`` is
+#: the Beta function, ``gamma`` the Gamma function, ``N`` "evaluate
+#: numerically", ``S``/``Q``/``O`` sympy internals). In a fitting equation
+#: they are what they look like -- a stretching exponent, a rate, a count --
+#: so they are always plain parameters. ``E`` (Euler's number) and ``I`` and
+#: ``pi`` stay constants; write ``exp(1)`` rather than ``e``.
+_PLAIN_SYMBOL_NAMES = ("beta", "gamma", "zeta", "N", "S", "Q", "O", "Si", "Ci", "Ei")
+
+#: What the equation box accepts, in words, for tooltips and error messages.
+EQUATION_HELP = (
+    "Write the equation with x as the independent variable (the delay, time, "
+    "temperature or b-value). Every other name becomes a fitted parameter, in "
+    "the order it first appears. Use * for multiply (2x and 2*x both work), ^ or ** "
+    "for powers, and exp, log (natural), log10, sqrt, abs, sin, cos, tanh, "
+    "Max, Min, Heaviside, erf. Constants: pi, E (Euler's number)."
+)
+
+
+def parse_equation(text: str):
+    """Parse a user-typed equation into a sympy expression, forgivingly.
+
+    ``^`` means power (as in a spreadsheet), ``2x`` and ``2 x`` mean ``2*x``,
+    names such as ``beta`` or ``gamma`` are plain parameters (see
+    ``_PLAIN_SYMBOL_NAMES``). Anything unparseable raises ``ValueError``
+    with the reason."""
+    import sympy
+    from sympy.parsing.sympy_parser import (
+        convert_xor, implicit_multiplication, parse_expr, standard_transformations,
+    )
+
+    cleaned = (text or "").strip()
+    # Pasted equations: unicode minus / middle dot / times sign, a leading "y =".
+    for old, new in (("\u2212", "-"), ("\u00b7", "*"), ("\u00d7", "*"), ("\u2013", "-")):
+        cleaned = cleaned.replace(old, new)
+    if "=" in cleaned and not any(op in cleaned for op in ("==", "<=", ">=", "!=")):
+        left, _, right = cleaned.partition("=")
+        if left.strip().replace(" ", "") in ("y", "y(x)", "f(x)", "f", "I", "I(x)", "M", "M(x)"):
+            cleaned = right.strip()
+    local = {name: sympy.Symbol(name) for name in _PLAIN_SYMBOL_NAMES}
+    try:
+        return parse_expr(cleaned, local_dict=local, evaluate=True,
+                          transformations=standard_transformations + (convert_xor, implicit_multiplication))
+    except Exception as exc:  # sympy raises SyntaxError, TypeError, SympifyError, TokenError...
+        raise ValueError(f"Could not parse equation '{text}': {exc}") from exc
+
+
+# ------------------------------------------------------------------
+# Start values and bounds guessed from a parameter's *name* and the data
+# ------------------------------------------------------------------
+#: ``(regex, kind)`` read top to bottom; the first match decides. The names
+#: are the ones people (and the kinetic library) actually write.
+_NAME_KINDS = (
+    (r"^(Ea|E_a|Eact)$", "activation_energy"),
+    (r"^(dH|DH|dHr|deltaH)$", "enthalpy"),
+    (r"^(dS|DS|dSr|deltaS)$", "entropy"),
+    (r"^(k|k\d+\w*|k_\w+|kf|kr|kobs|kapp|ka|kd|nu\d*|rate\w*)$", "rate"),
+    (r"^(tau\d*\w*|T[12]\w*|t_?half|thalf|D\d*\w*)$", "scale"),
+    (r"^(t0|x0|xc|x_c|t_c|tc|tlag|t_lag|t_ind|T0|Tc|Tg)$", "position"),
+    (r"^(Km|K_m|Kd|K_d|K\d*|EC50|IC50|Kh)$", "position"),
+    (r"^(n|m|h|nH|order|n_\w+|p)$", "exponent"),
+    (r"^(beta\d*|b|alpha)$", "exponent01"),
+    (r"^(A\d*|B\d*|C\d*|M0\w*|I0\w*|S0\w*|Y0|Amp\w*|Vmax|Xinf|X_inf|P_?inf|Cinf|C_inf|"
+     r"qe|Atot|Ctot|a_inf|y_inf|ymax|Ymax|amplitude|height|scale|C0|A0|B0)$", "amplitude"),
+    (r"^(offset|baseline|bg|y0|c|Cmin|Ymin)$", "offset"),
+)
+
+
+def name_kind(name: str) -> str:
+    """What sort of quantity a parameter called ``name`` usually is
+    (``"rate"``, ``"scale"``, ``"position"``, ``"exponent"``, ``"amplitude"``,
+    ``"offset"``, ``"activation_energy"``, ``"enthalpy"``, ``"entropy"``) or
+    ``"unknown"``."""
+    for pattern, kind in _NAME_KINDS:
+        if re.match(pattern, name):
+            return kind
+    return "unknown"
+
+
+def heuristic_start(names, t, y, *, bounded: bool = False):
+    """A start value (and, when ``bounded``, a ``(lower, upper)`` pair) for
+    each parameter in ``names``, from what each is *called* and the data.
+
+    This is why a custom equation such as ``A*exp(-k*x)+C`` usually fits
+    straight away rather than needing initial guesses typed in: ``A`` starts
+    at the data's amplitude, ``k`` at one per x-span, ``C`` at the smallest
+    value. A name that is not recognised starts at 1.0, as before. With no
+    usable data every start is 1.0.
+    """
+    try:
+        t_arr = np.asarray(t, dtype=float)
+        y_arr = np.asarray(y, dtype=float)
+        good = np.isfinite(t_arr) & np.isfinite(y_arr)
+        t_arr, y_arr = t_arr[good], y_arr[good]
+    except (TypeError, ValueError):
+        t_arr = y_arr = np.array([])
+    have = t_arr.size >= 2
+    if have:
+        span = float(np.ptp(t_arr)) or 1.0
+        t_mid = float(np.median(t_arr))
+        t_pos = t_arr[t_arr > 0]
+        t_typ = float(np.median(t_pos)) if t_pos.size else span
+        y_top = float(np.max(np.abs(y_arr))) or 1.0
+        y_min = float(np.min(y_arr))
+    starts, bounds = [], []
+    big = 1.0e12
+    # Numbered families (k1, k2 / A1, A2 / tau1, tau2) must not all start
+    # equal: identical starts are a symmetric point and the fit never
+    # separates them. Spread them geometrically -- the lower number the
+    # faster -- and share the amplitude out.
+    family: dict[str, list[int]] = {}
+    for name in names:
+        m = re.match(r"^([A-Za-z]+)(\d+)$", name)
+        if m and int(m.group(2)) >= 1 and name_kind(name) in ("rate", "scale", "amplitude"):
+            family.setdefault(m.group(1), []).append(int(m.group(2)))
+    for name in names:
+        kind = name_kind(name)
+        m = re.match(r"^([A-Za-z]+)(\d+)$", name)
+        members = sorted(family.get(m.group(1), [])) if m and int(m.group(2)) >= 1 else []
+        if have and len(members) >= 2 and kind in ("rate", "scale", "amplitude"):
+            rank = members.index(int(m.group(2)))
+            centre = (len(members) - 1) / 2.0
+            if kind == "rate":
+                starts.append((1.0 / t_typ) * 5.0 ** (centre - rank)); bounds.append((0.0, big))
+            elif kind == "scale":
+                starts.append(t_typ * 5.0 ** (rank - centre)); bounds.append((0.0, big))
+            else:
+                starts.append(y_top / len(members)); bounds.append((-10.0 * y_top, 10.0 * y_top))
+            continue
+        if not have or kind == "unknown":
+            starts.append(1.0)
+            bounds.append((-big, big))
+            continue
+        if kind == "rate":
+            starts.append(1.0 / t_typ); bounds.append((0.0, big))
+        elif kind == "scale":
+            starts.append(t_typ); bounds.append((0.0, big))
+        elif kind == "position":
+            starts.append(t_mid); bounds.append((-big, big))
+        elif kind == "exponent":
+            starts.append(1.0); bounds.append((0.05, 10.0))
+        elif kind == "exponent01":
+            starts.append(1.0); bounds.append((0.05, 1.0))
+        elif kind == "amplitude":
+            starts.append(y_top); bounds.append((-10.0 * y_top, 10.0 * y_top))
+        elif kind == "offset":
+            starts.append(y_min); bounds.append((-10.0 * y_top, 10.0 * y_top))
+        elif kind == "activation_energy":
+            starts.append(5.0e4); bounds.append((0.0, 5.0e5))
+        elif kind == "enthalpy":
+            starts.append(5.0e4); bounds.append((-1.0e6, 1.0e6))
+        elif kind == "entropy":
+            starts.append(0.0); bounds.append((-1.0e3, 1.0e3))
+    return (starts, bounds) if bounded else starts
+
+
 def build_custom_model(equation: str, independent_var: str = "x",
                         p0_overrides: list[float] | tuple[float, ...] | None = None,
                         constants: dict | None = None) -> dict:
@@ -455,10 +610,7 @@ def build_custom_model(equation: str, independent_var: str = "x",
     """
     import sympy
 
-    try:
-        expr = sympy.sympify(equation, evaluate=True)
-    except (sympy.SympifyError, TypeError, SyntaxError) as exc:
-        raise ValueError(f"Could not parse equation '{equation}': {exc}") from exc
+    expr = parse_equation(equation)
 
     x_symbol = sympy.Symbol(independent_var)
     if x_symbol not in expr.free_symbols:
@@ -509,12 +661,19 @@ def build_custom_model(equation: str, independent_var: str = "x",
     overrides = list(p0_overrides) if p0_overrides else []
     p0_values = [overrides[i] if i < len(overrides) else 1.0 for i in range(len(param_names))]
 
+    def custom_p0(t, y):
+        """What the user typed, else a guess from each name and the data
+        (:func:`heuristic_start`); with no data, 1.0 for each."""
+        guessed = heuristic_start(param_names, t, y) if t is not None and y is not None \
+            else [1.0] * len(param_names)
+        return [overrides[i] if i < len(overrides) else guessed[i] for i in range(len(param_names))]
+
     return {
         "func": func, "params": param_names, "constants": dict(
             (name, float(value)) for name, value in
             ((str(sym), val) for sym, val in substitutions.items())
         ),
-        "p0": lambda t, y: list(p0_values),
+        "p0": custom_p0,
         "bounds": lambda t, y: ([-1.0e12] * len(param_names), [1.0e12] * len(param_names)),
         "rate_param": None,
         # How to build this spec again (its functions cannot be saved):

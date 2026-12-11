@@ -203,6 +203,11 @@ from .spin_system import (
 from .mixed_j import mixed_j_spectrum, split_spin_system
 
 from .notes import experiment_notes, set_experiment_notes, notes_location, notes_first_line
+from .sample_info import (sample_info as get_sample_info, set_sample_info, sample_info_location, copy_sample_info,
+                          sample_info_text, sample_info_table, add_parameter as add_sample_parameter,
+                          SUGGESTED_PARAMETERS as SUGGESTED_SAMPLE_PARAMETERS)
+from . import kinetic_models
+from .kinetic_models import list_kinetic_models, kinetic_model_spec
 from .stored_integrals import StoredIntegrals, get_stored_integrals
 from . import field_drift
 from .plot_inset import add_inset, remove_insets, insets_of, INSET_DEFAULTS, INSET_CORNERS
@@ -585,6 +590,9 @@ __all__ = [
     "NMRJCouplingFitWorkflow", "jcoupling_chemist_notation",
     # notes
     "experiment_notes", "set_experiment_notes", "notes_location", "notes_first_line",
+    "get_sample_info", "set_sample_info", "sample_info_location", "copy_sample_info",
+    "sample_info_text", "sample_info_table", "add_sample_parameter", "SUGGESTED_SAMPLE_PARAMETERS",
+    "kinetic_models", "list_kinetic_models", "kinetic_model_spec",
     # stored_integrals (integrals kept across spectra and sessions)
     "StoredIntegrals", "get_stored_integrals",
     # multi_fitting (one set of sites across several spectra)

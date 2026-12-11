@@ -197,6 +197,9 @@ def save_metadata_sidecar(spectrum) -> None:
     # not rebuilt from the spectrum, so carry them across.
     if isinstance(previous.get("notes"), str):
         payload["notes"] = previous["notes"]
+    # Likewise the user's sample-information table (opennmr.notebook.sample_info).
+    if isinstance(previous.get("sample_info"), list):
+        payload["sample_info"] = previous["sample_info"]
     _write_json(metadata_sidecar_path(source_path), payload)
 
 
@@ -218,6 +221,27 @@ def save_notes_sidecar(source_path: str, text: str) -> str:
     path = metadata_sidecar_path(source_path)
     payload = _read_json(path) or {"opennmr_metadata_version": _METADATA_VERSION}
     payload["notes"] = text
+    _write_json(path, payload)
+    return path
+
+
+def load_sample_info_sidecar(source_path: str) -> list | None:
+    """The sample-information rows saved for ``source_path``, or ``None``
+    when none were ever saved."""
+    rows = (load_metadata_sidecar(source_path) or {}).get("sample_info")
+    return rows if isinstance(rows, list) else None
+
+
+def save_sample_info_sidecar(source_path: str, rows: list) -> str:
+    """Store ``rows`` (a list of ``{"name", "value"}`` dicts) as the sample
+    information of ``source_path`` in its ``opennmr_metadata.json``, leaving
+    every other key as it was. Returns the sidecar path. Raises
+    ``FileNotFoundError`` if ``source_path`` does not exist."""
+    if not source_path or not os.path.exists(source_path):
+        raise FileNotFoundError(f"No such experiment: {source_path!r}")
+    path = metadata_sidecar_path(source_path)
+    payload = _read_json(path) or {"opennmr_metadata_version": _METADATA_VERSION}
+    payload["sample_info"] = rows
     _write_json(path, payload)
     return path
 

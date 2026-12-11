@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 
 from .typed_spinbox import TypedSpinBox
 from ...core.registry import find_gamma, NUC_label
+from ...core import units as core_units
 from ...notebook import fit_display
 from ...core.spectrum import NMRAxis, NMRSpectrum
 from ... import plotting
@@ -7319,31 +7320,17 @@ class MplCanvas(QWidget):
         values. Spelled out in separate unit steps rather than one
         folded constant, so the conversion is checkable at a glance
         rather than needing to be trusted."""
-        gamma = self._imaging_gamma_hz_per_t
-        gradient = self._imaging_max_gradient_g_per_cm
-        if not gamma or not gradient:
-            return None
-        gradient_t_per_m = gradient * 1e-2   # G/cm -> T/m (1 G = 1e-4 T, 1 cm = 1e-2 m)
-        hz_per_m = gamma * gradient_t_per_m
-        return hz_per_m * 1e-3
+        return core_units.hz_per_mm(self._imaging_gamma_hz_per_t,
+                                    self._imaging_max_gradient_g_per_cm)
 
     def _axis_values_in_unit(self, axis, unit: str):
         """``axis``'s own values in ``unit``, or ``None`` if it cannot
-        be expressed that way (an index axis, or ``"mm"`` with no
-        gradient set)."""
-        if axis is None or axis.kind != "frequency":
-            return None
-        if unit == "ppm":
-            return axis.values("ppm")
-        hz = axis.values("hz")
-        if unit == "hz":
-            return hz
-        if unit == "khz":
-            return hz / 1000.0
-        if unit == "mm":
-            hz_per_mm = self._imaging_hz_per_mm()
-            return hz / hz_per_mm if hz_per_mm else None
-        return None
+        be expressed that way (an index axis, ``"mm"`` with no gradient
+        set, or Hz with neither Hz values nor a field). Never raises: an
+        axis with ppm only (a simulation) is converted with its
+        spectrometer frequency instead of failing with "no 'hz' values"."""
+        return core_units.axis_values(axis, unit, sfo1=self._axis_hz_per_ppm(axis),
+                                      mm_scale=self._imaging_hz_per_mm())
 
     def _contour_for_display(self):
         """``(spectrum, xlabel, ylabel)`` to hand to
@@ -7413,6 +7400,50 @@ class MplCanvas(QWidget):
             return False
         return self._axis_values_in_unit(self._contour_spectrum.axes[1], unit) is not None
 
+    #: The matplotlib artist of the Compare sample-information key, if drawn.
+    _sample_info_box = None
+
+    def set_sample_info_key(self, blocks, *, location: str = "upper left",
+                            fontsize: float = 9.0, only_differing: bool = False) -> bool:
+        """Draw a key of each spectrum's sample information on the figure,
+        every spectrum's text in *that spectrum's colour* -- part of the
+        figure, so it exports with it.
+
+        ``blocks`` : ``[(heading, [(name, value), ...], colour), ...]``;
+        ``None``/empty removes the key. ``only_differing`` leaves out any
+        parameter that has the same value in every block (it does not tell
+        the spectra apart). ``location`` is a matplotlib legend location
+        string. Returns whether anything was drawn."""
+        from matplotlib.offsetbox import AnchoredOffsetbox, TextArea, VPacker
+
+        if self._sample_info_box is not None:
+            try:
+                self._sample_info_box.remove()
+            except (ValueError, AttributeError, NotImplementedError):
+                pass
+            self._sample_info_box = None
+        blocks = [b for b in (blocks or ()) if b and b[1]]
+        if blocks and only_differing and len(blocks) > 1:
+            same = {n.casefold() for n, v in blocks[0][1]
+                    if all(dict((a.casefold(), b) for a, b in blk[1]).get(n.casefold()) == v for blk in blocks)}
+            blocks = [(h, [(n, v) for n, v in rows if n.casefold() not in same], c)
+                      for h, rows, c in blocks]
+            blocks = [b for b in blocks if b[1]]
+        if not blocks or not self.figure.axes:
+            self.canvas.draw_idle()
+            return False
+        lines = []
+        for heading, rows, colour in blocks:
+            text = "; ".join(f"{n} = {v}" if n else v for n, v in rows)
+            lines.append(TextArea(f"{heading}: {text}" if heading else text,
+                                  textprops={"color": colour or "black", "fontsize": fontsize}))
+        box = AnchoredOffsetbox(loc=location, child=VPacker(children=lines, align="left", pad=0, sep=2),
+                                pad=0.3, borderpad=0.5, frameon=False)
+        self.figure.axes[0].add_artist(box)
+        self._sample_info_box = box
+        self.canvas.draw_idle()
+        return True
+
     def set_axis_unit(self, unit: str) -> None:
         """Switch the current 1D view's x-axis between ``"ppm"``,
         ``"hz"``, ``"khz"``, and ``"mm"``, re-using the spectrum's own
@@ -7450,21 +7481,15 @@ class MplCanvas(QWidget):
         if self._current_1d_spectrum is None or not self.ax.lines:
             return
         axis = self._current_1d_spectrum.axes[0]
+        x = self._axis_values_in_unit(axis, unit)
+        if x is None or not np.any(np.isfinite(x)):
+            # Cannot be expressed in this unit (no gradient set, no field,
+            # or a degenerate axis): stay where we are rather than raise.
+            return
         if unit == "ppm":
-            x = axis.values("ppm")
             label = self._chemical_shift_label(self._current_1d_spectrum, x_unit="ppm")
-        elif unit == "hz":
-            x = axis.values("hz")
-            label = self._unit_axis_label("hz")
-        elif unit == "khz":
-            x = axis.values("hz") / 1000.0
-            label = self._unit_axis_label("khz")
         else:
-            hz_per_mm = self._imaging_hz_per_mm()
-            if not hz_per_mm:
-                return
-            x = axis.values("hz") / hz_per_mm
-            label = self._unit_axis_label("mm")
+            label = self._unit_axis_label(unit)
 
         # Before the loop below, not after: it rewrites the x data of
         # *every* line on the Axes, and the crosshair's own axvline/
@@ -7482,7 +7507,7 @@ class MplCanvas(QWidget):
         self.clear_measurements(redraw=False)
         for line in self.ax.lines:
             line.set_xdata(x)
-        self.ax.set_xlim(float(np.min(x)), float(np.max(x)))
+        self.ax.set_xlim(float(np.nanmin(x)), float(np.nanmax(x)))
         self.ax.invert_xaxis()
         self.ax.set_xlabel(label)
         if unit == "ppm":
@@ -11043,14 +11068,9 @@ class MplCanvas(QWidget):
         simulated spectrum carries ppm only -- the crash reported on
         2026-10-01, "This axis has no 'hz' values"). None when neither
         is known."""
-        if axis.ppm is not None and axis.hz is not None:
-            ppm = np.asarray(axis.ppm, dtype=float)
-            hz = np.asarray(axis.hz, dtype=float)
-            if ppm.size >= 2 and hz.size >= 2:
-                span_ppm = float(ppm[-1] - ppm[0])
-                span_hz = float(hz[-1] - hz[0])
-                if span_ppm and span_hz:
-                    return abs(span_hz / span_ppm)
+        from_arrays = core_units.hz_per_ppm(axis, None)
+        if from_arrays is not None:
+            return from_arrays
         candidates = [self._current_1d_spectrum, self._contour_spectrum,
                       *(self._compare_spectra or []), *(self._panel_spectra or [])]
         for spectrum in candidates:
