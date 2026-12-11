@@ -8,6 +8,12 @@ blank row to type any name. "Copy from…" fills the table from another open
 experiment (adding what is missing, optionally overwriting), and every cell
 stays editable afterwards. Saving is automatic, as for the title.
 
+While **Compare** is showing two or more spectra the same space becomes a
+"Compare sample info" table instead: one column per compared spectrum, headed
+by the experiment it came from, one row per parameter (optionally
+only those that differ). It is a read-only view; edit a dataset's values by
+selecting it. Nothing about the sample is written on the figure itself.
+
 All reading and writing is :mod:`opennmr.notebook.sample_info`, so a
 notebook sees exactly what the GUI shows.
 """
@@ -16,8 +22,8 @@ from __future__ import annotations
 
 from PySide6.QtCore import QTimer, Signal, Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QMenu, QPushButton,
-    QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QHBoxLayout, QHeaderView, QLabel, QMenu, QPushButton,
+    QStackedWidget, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ...notebook import sample_info as nb_info
@@ -44,33 +50,49 @@ class SampleInfoTable(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 4, 0, 0)
-        layout.setSpacing(2)
-        top = QHBoxLayout()
-        header = QLabel("Sample information")
-        header.setStyleSheet("font-weight: 600;")
-        top.addWidget(header, 1)
+        layout.setSpacing(3)
+        # The heading has a line to itself, so it is never cut off; the buttons
+        # sit on the next line, short enough for the narrowest panel.
+        self.header = QLabel("Sample information")
+        self.header.setStyleSheet("font-weight: 600;")
+        self.header.setWordWrap(True)
+        layout.addWidget(self.header)
+
+        self.buttons = QWidget()
+        row = QHBoxLayout(self.buttons)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
         self.add_button = QToolButton()
-        self.add_button.setText("＋ Add")
+        self.add_button.setText("Add ▾")
         self.add_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.add_button.setToolTip("Add a parameter: a suggestion, one already used on another "
                                    "experiment, or a blank row to name yourself.")
         self.add_button.setMenu(QMenu(self.add_button))
         self.add_button.menu().aboutToShow.connect(self._fill_add_menu)
-        top.addWidget(self.add_button)
+        row.addWidget(self.add_button)
         self.copy_button = QToolButton()
-        self.copy_button.setText("Copy from…")
+        self.copy_button.setText("Copy from ▾")
         self.copy_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.copy_button.setToolTip("Fill this table from another open experiment. Your own values "
                                     "are kept unless you choose “Copy and overwrite”; everything "
                                     "stays editable afterwards.")
         self.copy_button.setMenu(QMenu(self.copy_button))
         self.copy_button.menu().aboutToShow.connect(self._fill_copy_menu)
-        top.addWidget(self.copy_button)
-        self.remove_button = QPushButton("Remove row")
+        row.addWidget(self.copy_button)
+        row.addStretch(1)
+        self.remove_button = QToolButton()
+        self.remove_button.setText("Remove")
         self.remove_button.setToolTip("Remove the selected row(s).")
         self.remove_button.clicked.connect(self.remove_selected)
-        top.addWidget(self.remove_button)
-        layout.addLayout(top)
+        row.addWidget(self.remove_button)
+        layout.addWidget(self.buttons)
+
+        self.differ_check = QCheckBox("Only what differs")
+        self.differ_check.setToolTip("Leave out parameters that have the same value in every "
+                                     "compared spectrum.")
+        self.differ_check.toggled.connect(lambda _on: self._fill_comparison())
+        self.differ_check.setVisible(False)
+        layout.addWidget(self.differ_check)
 
         self.table = QTableWidget(0, 2)
         self.table.setHorizontalHeaderLabels(["Parameter", "Value"])
@@ -80,7 +102,21 @@ class SampleInfoTable(QWidget):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setMinimumHeight(60)
         self.table.itemChanged.connect(self._on_item_changed)
-        layout.addWidget(self.table, 1)
+
+        self.compare_table = QTableWidget(0, 1)
+        self.compare_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.compare_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.compare_table.verticalHeader().setVisible(False)
+        self.compare_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents)
+        self.compare_table.horizontalHeader().setStretchLastSection(True)
+        self.compare_table.setMinimumHeight(60)
+
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.table)
+        self.stack.addWidget(self.compare_table)
+        layout.addWidget(self.stack, 1)
+        self._blocks = None
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -179,6 +215,68 @@ class SampleInfoTable(QWidget):
         self.saved.emit(spectrum, where)
         self.changed.emit(spectrum)
         return True
+
+    # --- compare ------------------------------------------------------
+    def comparing(self) -> bool:
+        """Whether the Compare view of several spectra is what is shown."""
+        return self._blocks is not None
+
+    def show_comparison(self, blocks) -> None:
+        """Switch to the "Compare sample info" table for ``blocks`` --
+        ``[(label, [(name, value), ...], colour), ...]`` (colour is unused: the text keeps the
+        theme's own colour) -- or, with
+        ``None`` (or fewer than two), back to the selected experiment's own
+        editable table. Pending edits are saved first."""
+        blocks = list(blocks) if blocks else None
+        if blocks is not None and len(blocks) < 2:
+            blocks = None
+        self.flush()
+        self._blocks = blocks
+        if blocks is None:
+            self.header.setText("Sample information")
+            self.stack.setCurrentWidget(self.table)
+            self.buttons.setVisible(True)
+            self.differ_check.setVisible(False)
+            return
+        self.header.setText("Compare sample info")
+        self.stack.setCurrentWidget(self.compare_table)
+        self.buttons.setVisible(False)
+        self.differ_check.setVisible(True)
+        self._fill_comparison()
+
+    def _fill_comparison(self) -> None:
+        blocks = self._blocks
+        table = self.compare_table
+        table.clear()
+        if not blocks:
+            table.setRowCount(0)
+            return
+        parameters = []
+        for _label, rows, _colour in blocks:
+            for name, _value in rows:
+                if name and name.casefold() not in [p.casefold() for p in parameters]:
+                    parameters.append(name)
+        values = [{n.casefold(): v for n, v in rows} for _l, rows, _c in blocks]
+        if self.differ_check.isChecked():
+            parameters = [p for p in parameters
+                          if len({vals.get(p.casefold(), "") for vals in values}) > 1]
+        table.setColumnCount(1 + len(blocks))
+        table.setRowCount(len(parameters))
+        headers = ["Parameter"] + [label for label, _r, _c in blocks]
+        table.setHorizontalHeaderLabels(headers)
+        for col, (label, _rows, _colour) in enumerate(blocks, start=1):
+            head = table.horizontalHeaderItem(col)
+            if head is not None:
+                head.setToolTip(f"The values entered for {label}.")
+        for r, name in enumerate(parameters):
+            table.setItem(r, 0, QTableWidgetItem(name))
+            for col, vals in enumerate(values, start=1):
+                table.setItem(r, col, QTableWidgetItem(vals.get(name.casefold(), "")))
+        if not parameters:
+            table.setRowCount(1)
+            note = ("No differences between these spectra." if self.differ_check.isChecked()
+                    else "No sample information entered yet. Select a spectrum and add some.")
+            table.setItem(0, 0, QTableWidgetItem(note))
 
     # --- internals ----------------------------------------------------
     def _load(self, rows) -> None:

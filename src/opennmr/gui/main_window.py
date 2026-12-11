@@ -3188,20 +3188,6 @@ class MainWindow(QMainWindow):
         self.compare_common_scale_check.toggled.connect(lambda _on: self._on_compare_controls_changed())
         compare_form.addRow("", self.compare_common_scale_check)
 
-        self.compare_sample_info_check = QCheckBox("Show sample information")
-        self.compare_sample_info_check.setChecked(True)
-        self.compare_sample_info_check.setToolTip(
-            "Write each spectrum's sample information (Title / notes panel ▸ "
-            "Sample information) on the figure, in that spectrum's colour.")
-        self.compare_sample_info_check.toggled.connect(lambda _on: self._refresh_compare_sample_info())
-        compare_form.addRow("", self.compare_sample_info_check)
-        self.compare_sample_info_diff_check = QCheckBox("only what differs between them")
-        self.compare_sample_info_diff_check.setChecked(True)
-        self.compare_sample_info_diff_check.setToolTip(
-            "Leave out parameters that have the same value in every compared spectrum.")
-        self.compare_sample_info_diff_check.toggled.connect(lambda _on: self._refresh_compare_sample_info())
-        compare_form.addRow("", self.compare_sample_info_diff_check)
-
         controls_layout.addLayout(compare_form)
 
         # Collapsible sub-sections (explicit user request, 2026-10-28: the
@@ -10063,9 +10049,9 @@ class MainWindow(QMainWindow):
                 series_keys=keys, series_renameable=True)
             self._compare_sample_info_rows = list(plot_rows)
             self._compare_sample_info_refresh = self._refresh_compare_sample_info_now
-            self._refresh_compare_sample_info_now()
             if switch_tab:
                 self.canvas_tabs.setCurrentWidget(self.compare_canvas)
+            self._refresh_compare_sample_info_now()
             # show_compare always resets the canvas's own selection
             # state -- reapply whatever compare_list's current row maps
             # to, so the plot's own highlight doesn't silently drop out
@@ -11183,6 +11169,9 @@ class MainWindow(QMainWindow):
 
     def _on_canvas_tab_changed(self, _index: int) -> None:
         self._sync_curve_peak_bar()
+        # Compare shows the sample information of what is compared; every other
+        # tab, the selected experiment's own.
+        self._refresh_compare_sample_info_now()
         if self.canvas_tabs.currentWidget() is self.processing_preview_canvas:
             self._refresh_processing_preview_if_active()
             return
@@ -34643,6 +34632,8 @@ class MainWindow(QMainWindow):
         """Ctrl/Cmd+J: show the panel and focus the sample-information table."""
         self.notes_drawer.setOpen(True)
         table = self.sample_info_table
+        if table.comparing():
+            return                      # a read-only comparison: nothing to type into
         if table.table.isEnabled():
             table.table.setFocus()
             if table.table.rowCount() == 0:
@@ -34670,21 +34661,25 @@ class MainWindow(QMainWindow):
             self._write_history(row)
 
     def _refresh_compare_sample_info_now(self) -> None:
-        """Draw (or clear) the sample-information key on the Compare figure,
-        one block per compared spectrum in that spectrum's colour."""
+        """While Compare shows two or more spectra, make the sample-information
+        table a "Compare sample info" table: a column per spectrum, headed by its
+        name and in its plot colour. Otherwise it is the selected experiment's
+        own editable table."""
+        if getattr(self, "sample_info_table", None) is None:
+            return                      # still being built
         rows = getattr(self, "_compare_sample_info_rows", None) or []
-        blocks = []
-        if self.compare_sample_info_check.isChecked():
+        blocks = None
+        if (self.canvas_tabs.currentWidget() is self.compare_canvas and len(rows) >= 2):
             entries = [self.compare_list.item(r).data(Qt.ItemDataRole.UserRole) for r in rows
                        if self.compare_list.item(r) is not None]
             colours = self._compare_colours_for([{"index": e[0]} for e in entries])
-            for r, entry, colour in zip(rows, entries, colours):
-                if not 0 <= entry[0] < len(self.session.spectra):
-                    continue
-                blocks.append((self._compare_legend_name(r),
-                               nb_sample_info.sample_info(self.session.spectra[entry[0]]), colour))
-        self.compare_canvas.set_sample_info_key(
-            blocks, only_differing=self.compare_sample_info_diff_check.isChecked())
+            # Headed by the experiment each came from (its Open experiments name),
+            # in the theme's own text colour.
+            blocks = [(self.session.label(e[0]),
+                       nb_sample_info.sample_info(self.session.spectra[e[0]]), colour)
+                      for r, e, colour in zip(rows, entries, colours)
+                      if 0 <= e[0] < len(self.session.spectra)]
+        self.sample_info_table.show_comparison(blocks)
 
     def _refresh_compare_sample_info(self) -> None:
         """Redraw Compare's sample-information key (if Compare is showing one)."""

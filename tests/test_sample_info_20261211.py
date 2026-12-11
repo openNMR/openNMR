@@ -136,28 +136,57 @@ def test_table_widget_saves_pending_edit_when_the_selection_changes(qapp):
     assert si.sample_info(a) == [("Batch", "1")] and widget.rows() == []
 
 
-def test_compare_key_is_drawn_in_each_spectrum_colour(qapp):
-    from opennmr.gui.widgets.canvas import MplCanvas
-    canvas = MplCanvas()
-    canvas.figure.add_subplot(111)
-    blocks = [("one", [("Composition", "A"), ("Time (h)", "1")], "#ff0000"),
-              ("two", [("Composition", "A"), ("Time (h)", "5")], "#0000ff")]
-    assert canvas.set_sample_info_key(blocks)
-    texts = canvas._sample_info_box.get_child().get_children()
-    assert [t._text.get_color() for t in texts] == ["#ff0000", "#0000ff"]
-    assert canvas.set_sample_info_key(blocks, only_differing=True)  # Composition is the same: dropped
-    joined = " ".join(t._text.get_text() for t in canvas._sample_info_box.get_child().get_children())
-    assert "Composition" not in joined and "Time (h) = 5" in joined
-    assert not canvas.set_sample_info_key(None)
-    assert canvas._sample_info_box is None
+def test_compare_view_is_a_table_with_a_column_per_experiment(qapp):
+    from PySide6.QtCore import Qt
+    from opennmr.gui.widgets.sample_info_table import SampleInfoTable
+    widget = SampleInfoTable()
+    a = _spectrum()
+    widget.set_spectrum(a)
+    blocks = [("one", [("Composition", "A"), ("Concentration (M)", "1.0")], "#ff0000"),
+              ("two", [("Composition", "A"), ("Concentration (M)", "2.0")], "#0000ff"),
+              ("three", [("Concentration (M)", "3.3")], "#00ff00")]
+    widget.show_comparison(blocks)
+    assert widget.comparing() and widget.header.text() == "Compare sample info"
+    assert widget.buttons.isHidden()          # nothing to edit in a comparison
+    table = widget.compare_table
+    assert [table.horizontalHeaderItem(c).text() for c in range(4)] == ["Parameter", "one", "two", "three"]
+    assert [table.item(r, 0).text() for r in range(table.rowCount())] == ["Composition", "Concentration (M)"]
+    assert table.item(1, 2).text() == "2.0" and table.item(0, 3).text() == ""
+    # the text keeps the theme's colour (a custom colour is hard to read on a dark theme)
+    assert table.item(1, 1).data(Qt.ItemDataRole.ForegroundRole) is None
+    assert table.horizontalHeaderItem(2).data(Qt.ItemDataRole.ForegroundRole) is None
+    widget.differ_check.setChecked(True)                     # Composition is not the same in all three
+    assert table.rowCount() == 2
+    widget.show_comparison([blocks[0], blocks[1]])
+    widget.differ_check.setChecked(True)
+    assert [table.item(r, 0).text() for r in range(table.rowCount())] == ["Concentration (M)"]
 
 
-def test_main_window_shows_the_table_and_compare_checks(qapp):
+def test_compare_view_ends_when_fewer_than_two_are_compared(qapp):
+    from opennmr.gui.widgets.sample_info_table import SampleInfoTable
+    widget = SampleInfoTable()
+    widget.show_comparison([("one", [("A", "1")], "#ff0000"), ("two", [("A", "2")], "#0000ff")])
+    assert widget.comparing()
+    widget.show_comparison([("one", [("A", "1")], "#ff0000")])
+    assert not widget.comparing() and widget.header.text() == "Sample information"
+    widget.show_comparison(None)
+    assert not widget.comparing()
+
+
+def test_heading_has_its_own_line_and_buttons_are_short(qapp):
+    from opennmr.gui.widgets.sample_info_table import SampleInfoTable
+    widget = SampleInfoTable()
+    assert widget.header.text() == "Sample information" and widget.header.wordWrap()
+    assert widget.add_button.text() == "Add ▾" and widget.copy_button.text() == "Copy from ▾"
+
+
+def test_main_window_has_the_table_and_no_figure_key(qapp):
     from opennmr.gui.main_window import MainWindow
     win = MainWindow()
     assert win.sample_info_table is not None
-    assert win.compare_sample_info_check.isChecked() and win.compare_sample_info_diff_check.isChecked()
+    assert not hasattr(win, "compare_sample_info_check")
     win._refresh_compare_sample_info()          # nothing compared: must not raise
+    assert not win.sample_info_table.comparing()
 
 
 from test_gui import qapp  # noqa: E402,F401 -- fixture

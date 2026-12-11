@@ -7400,50 +7400,6 @@ class MplCanvas(QWidget):
             return False
         return self._axis_values_in_unit(self._contour_spectrum.axes[1], unit) is not None
 
-    #: The matplotlib artist of the Compare sample-information key, if drawn.
-    _sample_info_box = None
-
-    def set_sample_info_key(self, blocks, *, location: str = "upper left",
-                            fontsize: float = 9.0, only_differing: bool = False) -> bool:
-        """Draw a key of each spectrum's sample information on the figure,
-        every spectrum's text in *that spectrum's colour* -- part of the
-        figure, so it exports with it.
-
-        ``blocks`` : ``[(heading, [(name, value), ...], colour), ...]``;
-        ``None``/empty removes the key. ``only_differing`` leaves out any
-        parameter that has the same value in every block (it does not tell
-        the spectra apart). ``location`` is a matplotlib legend location
-        string. Returns whether anything was drawn."""
-        from matplotlib.offsetbox import AnchoredOffsetbox, TextArea, VPacker
-
-        if self._sample_info_box is not None:
-            try:
-                self._sample_info_box.remove()
-            except (ValueError, AttributeError, NotImplementedError):
-                pass
-            self._sample_info_box = None
-        blocks = [b for b in (blocks or ()) if b and b[1]]
-        if blocks and only_differing and len(blocks) > 1:
-            same = {n.casefold() for n, v in blocks[0][1]
-                    if all(dict((a.casefold(), b) for a, b in blk[1]).get(n.casefold()) == v for blk in blocks)}
-            blocks = [(h, [(n, v) for n, v in rows if n.casefold() not in same], c)
-                      for h, rows, c in blocks]
-            blocks = [b for b in blocks if b[1]]
-        if not blocks or not self.figure.axes:
-            self.canvas.draw_idle()
-            return False
-        lines = []
-        for heading, rows, colour in blocks:
-            text = "; ".join(f"{n} = {v}" if n else v for n, v in rows)
-            lines.append(TextArea(f"{heading}: {text}" if heading else text,
-                                  textprops={"color": colour or "black", "fontsize": fontsize}))
-        box = AnchoredOffsetbox(loc=location, child=VPacker(children=lines, align="left", pad=0, sep=2),
-                                pad=0.3, borderpad=0.5, frameon=False)
-        self.figure.axes[0].add_artist(box)
-        self._sample_info_box = box
-        self.canvas.draw_idle()
-        return True
-
     def set_axis_unit(self, unit: str) -> None:
         """Switch the current 1D view's x-axis between ``"ppm"``,
         ``"hz"``, ``"khz"``, and ``"mm"``, re-using the spectrum's own
