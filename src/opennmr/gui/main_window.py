@@ -80,7 +80,7 @@ from ..notebook import slice_phase
 from ..notebook import drift_correction as nb_drift_correction
 from ..notebook import field_drift as nb_field_drift
 from ..notebook import fit_ranges as nb_fit_ranges
-from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtGui import QColor, QGuiApplication, QShortcut
 
 
 def _is_dark_colour(colour) -> bool:
@@ -1744,6 +1744,15 @@ class MainWindow(QMainWindow):
             "Show or hide the selected experiment's title and notes, at the right of the plot.")
         self.notes_drawer_action.triggered.connect(self.notes_drawer.setOpen)
         view_menu.addAction(self.notes_drawer_action)
+        # Ctrl/Cmd+J (explicit user request, 2026-12-11): the sample information (metadata)
+        # table. Opens the right-hand panel if shut and puts the cursor in the table.
+        self.sample_info_action = QAction("Sample &Information", self)
+        self.sample_info_action.setShortcut(QKeySequence("Ctrl+J"))
+        self.sample_info_action.setToolTip(
+            "Open the right-hand panel at the selected experiment's sample information "
+            "(composition, temperature, time…).")
+        self.sample_info_action.triggered.connect(self._focus_sample_info)
+        view_menu.addAction(self.sample_info_action)
         # Ctrl/Cmd+E (user request, 2026-10-17; the fact box moved to +B).
         self.open_experiments_action = QAction("Open &Experiments", self)
         self.open_experiments_action.setCheckable(True)
@@ -2831,6 +2840,9 @@ class MainWindow(QMainWindow):
         self.data_browser.refreshRequested.connect(
             lambda: self._browse_folder(self.data_browser.root(), full=True))
         self.data_browser.scanCancelRequested.connect(self._on_folder_scan_stop)
+        # F5 = right-click ▸ Refresh (explicit user request, 2026-12-11), from anywhere in the window.
+        self.refresh_open_shortcut = QShortcut(QKeySequence("F5"), self)
+        self.refresh_open_shortcut.activated.connect(self.data_browser.refreshRequested.emit)
         if hasattr(self, "_ui_settings"):
             self.data_browser.set_sort_mode(self._ui_settings.get("browser_sort", ""))
             self.data_browser.set_colours(self._ui_settings.get("browser_colours"))
@@ -34626,6 +34638,15 @@ class MainWindow(QMainWindow):
         else:
             self.notes_editor.flush()
             self.sample_info_table.flush()
+
+    def _focus_sample_info(self) -> None:
+        """Ctrl/Cmd+J: show the panel and focus the sample-information table."""
+        self.notes_drawer.setOpen(True)
+        table = self.sample_info_table
+        if table.table.isEnabled():
+            table.table.setFocus()
+            if table.table.rowCount() == 0:
+                table.add_row("")          # nothing yet: start a row to type into
 
     def _flush_title_and_sample_info(self, *_args) -> None:
         """Save pending title and sample-information edits (a bound method,

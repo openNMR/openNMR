@@ -35,6 +35,7 @@ SHEET_KEY = "F1"
 EXTRA_SHORTCUTS = (
     ("Compare", "Move the highlighted spectrum up / down the stack", "Up / Down"),
     ("Compare", "Reset the Spacing slider to its default", "Double-click the slider"),
+    ("File list", "Refresh the list of experiments (right-click ▸ Refresh)", "F5"),
 )
 
 

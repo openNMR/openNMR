@@ -81,3 +81,24 @@ def test_start_menu_in_the_gui(qapp):
 
 
 from test_gui import qapp  # noqa: E402,F401 -- fixture
+
+
+def test_f5_refreshes_the_open_list(qapp):
+    from PySide6.QtGui import QKeySequence
+    from opennmr.gui.main_window import MainWindow
+    win = MainWindow()
+    seen = []
+    win.data_browser.refreshRequested.connect(lambda: seen.append(1))
+    assert win.refresh_open_shortcut.key() == QKeySequence("F5")
+    win.refresh_open_shortcut.activated.emit()
+    assert seen == [1]
+
+
+def test_ctrl_j_opens_the_sample_information_panel(qapp):
+    from PySide6.QtGui import QKeySequence
+    from opennmr.gui.main_window import MainWindow
+    win = MainWindow()
+    assert win.sample_info_action.shortcut() == QKeySequence("Ctrl+J")
+    assert win.notes_drawer_action.shortcut() == QKeySequence("Ctrl+T")       # unchanged
+    win._focus_sample_info()                       # no experiment selected: opens, must not raise
+    assert win.notes_drawer.isOpen()
