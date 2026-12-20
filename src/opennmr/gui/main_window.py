@@ -172,6 +172,7 @@ from .jcoupling_panels import (JCouplingFitPanel, JCouplingSimulationPanel, lock
 from .combined_section import (CombinedModelSection, SOLUTION_MODELS, SOLUTION_TIP,
                                SpinSystemHost)
 from .batch_relaxation_panel import BatchRelaxationPanel
+from .workflow_panel import WorkflowPanel
 from .dft_panel import DftSimulationPanel
 from .paramagnetic_panel import ParamagneticToolsPanel
 from .quadrupolar_panels import QuadrupolarFitPanel
@@ -3277,6 +3278,21 @@ class MainWindow(QMainWindow):
         self._arithmetic_section.toggled.connect(
             lambda expanded: expanded and self.arithmetic_panel.refresh())
         layout.addWidget(self._arithmetic_section)
+
+        # Custom workflows: a saved list of processing / slicing / fitting steps applied to any
+        # of the open experiments (explicit user request, 2026-12-19). The engine is
+        # notebook.workflows, so a workflow built here also runs in a notebook.
+        self.workflow_panel = WorkflowPanel(
+            open_items=lambda: [(self._multi_key(i), self.session.label(i))
+                                for i in range(len(self.session))],
+            selected_keys=lambda: [self._multi_key(i) for i in self._selected_rows()],
+            get_spectrum=self._workflow_get_spectrum,
+            add_result=self._add_arithmetic_result)
+        self._workflow_section = CollapsibleSection(
+            "Custom Workflows", content=self.workflow_panel, expanded=False)
+        self._workflow_section.toggled.connect(
+            lambda expanded: expanded and self.workflow_panel.refresh())
+        layout.addWidget(self._workflow_section)
 
         # DNP moved to Integrate ▸ DNP (explicit user request, 2026-09-30) --
         # see _build_dnp_section.
@@ -19090,6 +19106,16 @@ class MainWindow(QMainWindow):
         if isinstance(key, str) and not key.startswith(("derived:", "spectrum:")):
             return self.session.index_for_path(key)
         return None
+
+    def _workflow_get_spectrum(self, key):
+        """An open experiment and how it was opened, for Custom Workflows (which re-reads it from
+        its raw data, so the open experiment is left as it is)."""
+        index = self._multi_index(key)
+        if index is None:
+            return None
+        if self._current_analysis_index == index:
+            self._save_current_analysis_state()
+        return self.session.spectra[index], self.session.get_load_kwargs(index)
 
     def _multi_resolve(self, key):
         index = self._multi_index(key)

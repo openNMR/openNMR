@@ -680,7 +680,12 @@ __all__ = [
     "scaling", "parse_factor", "format_factor", "scale_spectrum",
     # one experiment as a Jupyter notebook
     "experiment_notebook", "write_experiment_notebook", "export_experiment_notebook",
+    # custom workflows: editable lists of processing, slicing and fitting steps
+    "workflows", "Workflow", "run_workflow", "run_many",
 ]
+
+from . import workflows
+from .workflows import Workflow, run_workflow, run_many
 
 # Uninstall openNMR (dry run unless confirm=True) -- the same engine as
 # Settings > Updates > Uninstall and ``python -m opennmr.uninstall``.
