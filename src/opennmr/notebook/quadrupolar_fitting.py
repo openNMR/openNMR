@@ -600,12 +600,14 @@ def check_quad_bound_hits(popt, pcov_full, is_free, fit_info):
 
 
 def print_quadrupolar_fit_report(x, y, y_fit, popt, pcov_full, is_free, fit_info,
-                                 save_txt=False, txt_filename="quadrupolar_fit_report.txt"):
+                                 save_txt=False, txt_filename="quadrupolar_fit_report.txt",
+                                 noise_from=None):
     """Print (and optionally save) the fitted parameters with 1-sigma errors,
     P_Q and the CT centre of gravity, fit quality, the setup line and
     every warning. Returns the report as a string."""
     errors = np.sqrt(np.clip(np.diag(pcov_full), 0.0, None))
-    metrics = fit_quality(np.asarray(y), np.asarray(y_fit), int(np.sum(is_free)))
+    metrics = fit_quality(np.asarray(y), np.asarray(y_fit), int(np.sum(is_free)),
+                          noise_from=noise_from)
     total = float(np.sum((np.asarray(y) - np.mean(y)) ** 2))
     r2 = 1 - float(np.sum((np.asarray(y) - np.asarray(y_fit)) ** 2)) / total if total else np.nan
     derived = quadrupolar_derived(popt, pcov_full, fit_info)
@@ -761,7 +763,7 @@ def NMRQuadFitWorkflow(datapath, p0=None, procno=1, I=None, nucleus=None, larmor
     if show_report or save_report:
         report = print_quadrupolar_fit_report(x[mask], y[mask], y_fit[mask], popt, pcov, is_free,
                                               info, save_txt=save_report,
-                                              txt_filename=report_filename)
+                                              txt_filename=report_filename, noise_from=y)
     fig = ax = None
     if show_plot:
         fig, ax = NMR1dplot_with_quad_fit(results, popt, info, fit_regions=fit_regions,

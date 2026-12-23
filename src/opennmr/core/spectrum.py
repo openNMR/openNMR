@@ -21,6 +21,22 @@ AxisKind = Literal["frequency", "index", "time"]
 NormalizePart = Literal["real", "imag", "magnitude"]
 
 
+def resized_ppm_axis(ppm, n):
+    """The frequency axis of the same spectral width sampled by ``n`` points.
+
+    Frequency axes start at +SW/2 and step by SW/points (the FFT's bins), so
+    a new point count keeps the first value and rescales the step; the last
+    value moves. Interpolating between the old end points would shrink SW.
+    """
+    ppm = np.asarray(ppm, dtype=float)
+    if n == ppm.size:
+        return ppm
+    if ppm.size < 2:
+        return np.linspace(ppm[0], ppm[-1], n)
+    width = (ppm[-1] - ppm[0]) * ppm.size / (ppm.size - 1)
+    return ppm[0] + np.arange(n) * (width / n)
+
+
 @dataclass
 class NMRAxis:
     """One axis of an :class:`NMRSpectrum`.

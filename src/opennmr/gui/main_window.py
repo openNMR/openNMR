@@ -110,7 +110,7 @@ from ..notebook import fitting as notebook_fitting
 from ..notebook import two_d as notebook_two_d
 from ..notebook.fitting import expand_pcov
 from ..core import registry as core_registry
-from ..core.spectrum import NMRAxis, NMRMetadata, NMRSpectrum
+from ..core.spectrum import NMRAxis, NMRMetadata, NMRSpectrum, resized_ppm_axis
 from ..io import bruker as io_bruker
 from ..io import lists as io_lists
 from ..io import persistence as io_persistence
@@ -3278,21 +3278,6 @@ class MainWindow(QMainWindow):
         self._arithmetic_section.toggled.connect(
             lambda expanded: expanded and self.arithmetic_panel.refresh())
         layout.addWidget(self._arithmetic_section)
-
-        # Custom workflows: a saved list of processing / slicing / fitting steps applied to any
-        # of the open experiments (explicit user request, 2026-12-19). The engine is
-        # notebook.workflows, so a workflow built here also runs in a notebook.
-        self.workflow_panel = WorkflowPanel(
-            open_items=lambda: [(self._multi_key(i), self.session.label(i))
-                                for i in range(len(self.session))],
-            selected_keys=lambda: [self._multi_key(i) for i in self._selected_rows()],
-            get_spectrum=self._workflow_get_spectrum,
-            add_result=self._add_arithmetic_result)
-        self._workflow_section = CollapsibleSection(
-            "Custom Workflows", content=self.workflow_panel, expanded=False)
-        self._workflow_section.toggled.connect(
-            lambda expanded: expanded and self.workflow_panel.refresh())
-        layout.addWidget(self._workflow_section)
 
         # DNP moved to Integrate ▸ DNP (explicit user request, 2026-09-30) --
         # see _build_dnp_section.
@@ -9857,6 +9842,7 @@ class MainWindow(QMainWindow):
                 self._partial_series_stopped(slice_results, len(stack))
                 return
             self._warn_if_fit_near_region_edge(slice_results)
+            self._warn_if_peaks_at_zero(slice_results)
             # No single spectrum "owns" a Compare-stack fit the way a
             # pseudo-2D's own slices do -- reference_spectrum only
             # supplies vendor/path context for the Values-source combo
@@ -11435,7 +11421,7 @@ class MainWindow(QMainWindow):
         # risk a second implementation quietly drifting from the
         # vendor's own.
         reference_ppm = slice_template.axes[0].ppm
-        ppm = np.linspace(reference_ppm[0], reference_ppm[-1], len(data))
+        ppm = resized_ppm_axis(reference_ppm, len(data))
         hz = ppm * (spectrum.metadata.sfo1 or 1.0)
 
         # Total current phase: whatever was already baked in by the
@@ -11766,10 +11752,7 @@ class MainWindow(QMainWindow):
         # rebuild agreeing with the reader on the same settings (see
         # _read_already_applied_saved_processing). Only a genuine
         # length change (a live zero-fill) needs a new axis.
-        ppm2 = (
-            reference_ppm if data.shape[1] == len(reference_ppm)
-            else np.linspace(reference_ppm[0], reference_ppm[-1], data.shape[1])
-        )
+        ppm2 = resized_ppm_axis(reference_ppm, data.shape[1])
         hz2 = ppm2 * (spectrum.metadata.sfo1 or 1.0)
 
         phase0 = float(spectrum.metadata.raw.get("phase0", 0.0))
@@ -12005,7 +11988,12 @@ class MainWindow(QMainWindow):
             # The data's own row count, not si1: a TPPI transform drops
             # its mirror half, so the two differ for fn_mode 3.
             n_f1 = data.shape[0]
-            ppm1 = np.linspace(old_ppm1[0], old_ppm1[-1], n_f1) if n_f1 != len(old_ppm1) else old_ppm1
+            # A reversed grid (Spinsolve's F1) keeps its last value, not
+            # its first, when the point count changes.
+            if (spectrum.metadata.raw.get("grid_reversed") or (False,))[0]:
+                ppm1 = resized_ppm_axis(old_ppm1[::-1], n_f1)[::-1]
+            else:
+                ppm1 = resized_ppm_axis(old_ppm1, n_f1)
             hz1 = ppm1 * (spectrum.metadata.sfo1_indirect or spectrum.metadata.sfo1 or 1.0)
             f1_axis = NMRAxis(kind="frequency", ppm=ppm1, hz=hz1)
             phase0_f1 = float(spectrum.metadata.raw.get("phase0_f1", 0.0))
@@ -18500,6 +18488,21 @@ class MainWindow(QMainWindow):
         "Analysis" tab it built) has been fully removed."""
         tab = QWidget()
         layout = QVBoxLayout(tab)
+        # Custom workflows: a saved list of processing / slicing / fitting steps applied to any
+        # of the open experiments (explicit user request, 2026-12-19; moved from Compare to Apply,
+        # 2026-12-21, since it is applied to experiments rather than compared). The engine is
+        # notebook.workflows, so a workflow built here also runs in a notebook.
+        self.workflow_panel = WorkflowPanel(
+            open_items=lambda: [(self._multi_key(i), self.session.label(i))
+                                for i in range(len(self.session))],
+            selected_keys=lambda: [self._multi_key(i) for i in self._selected_rows()],
+            get_spectrum=self._workflow_get_spectrum,
+            add_result=self._add_arithmetic_result)
+        self._workflow_section = CollapsibleSection(
+            "Custom Workflows", content=self.workflow_panel, expanded=False)
+        self._workflow_section.toggled.connect(
+            lambda expanded: expanded and self.workflow_panel.refresh())
+        layout.addWidget(self._workflow_section)
         self._enmr_section = CollapsibleSection("eNMR", content=self._build_enmr_subtab())
         layout.addWidget(self._enmr_section)
         self._imaging_section = CollapsibleSection("Imaging", content=self._build_imaging_subtab())
@@ -23129,6 +23132,33 @@ class MainWindow(QMainWindow):
         regions_layout.addWidget(self.fit_within_regions_checkbox)
         peak_layout.addWidget(self.fit_regions_group)
 
+        baseline_row = QHBoxLayout()
+        baseline_row.addWidget(QLabel("Baseline under the peaks:"))
+        self.peak_baseline_combo = QComboBox()
+        self.peak_baseline_combo.addItem("Fit with the peaks", "fit")
+        self.peak_baseline_combo.addItem("Fix at the estimate", "fixed")
+        self.peak_baseline_combo.addItem("No baseline", "none")
+        self._narrow_combo(self.peak_baseline_combo)
+        self.peak_baseline_combo.setToolTip(
+            "The straight line fitted under the peaks." + chr(10) + chr(10) +
+            "'Fit with the peaks' (default): its offset and slope are free, so their "
+            "uncertainty is part of every error quoted." + chr(10) +
+            "'Fix at the estimate': estimated from the signal-free points and held. "
+            "Peak tails near the window edges can bias it, and the widths with it." + chr(10) +
+            "'No baseline': for data that are already baseline-corrected."
+        )
+        baseline_row.addWidget(self.peak_baseline_combo)
+        baseline_row.addStretch(1)
+        peak_layout.addLayout(baseline_row)
+
+        self.allow_negative_checkbox = QCheckBox("Allow negative peak intensities")
+        self.allow_negative_checkbox.setToolTip(
+            "Off (default): every peak height is held at zero or above. On: peaks may be "
+            "negative, e.g. the inverted slices of an inversion recovery.")
+        # clicked, not toggled: restoring a saved state must not warn again.
+        self.allow_negative_checkbox.clicked.connect(self._on_allow_negative_clicked)
+        peak_layout.addWidget(self.allow_negative_checkbox)
+
         self.series_fit_group = QGroupBox("Across a pseudo-2D series")
         series_layout = QVBoxLayout(self.series_fit_group)
 
@@ -26090,6 +26120,18 @@ class MainWindow(QMainWindow):
         region_button_row.addWidget(clear_regions_button)
         region_layout.addLayout(region_button_row)
 
+        digits_row = QHBoxLayout()
+        digits_row.addWidget(QLabel("Figures for limits of 100 and above:"))
+        self.region_digits_spin = TypedSpinBox()
+        self.region_digits_spin.setRange(4, 8)
+        self.region_digits_spin.setValue(4)
+        self.region_digits_spin.setToolTip(
+            "Significant figures kept for a region limit of magnitude 100 or more: 4 gives "
+            "123.5, 6 gives 123.456. Applies to regions added from now on.")
+        digits_row.addWidget(self.region_digits_spin)
+        digits_row.addStretch(1)
+        region_layout.addLayout(digits_row)
+
 
         # Regions found from a threshold (explicit user request,
         # 2026-10-06): relaxometry.find_integration_regions over every
@@ -26273,7 +26315,8 @@ class MainWindow(QMainWindow):
         row = self.region_table.rowCount()
         self.region_table.insertRow(row)
         for col, value in enumerate((lo, hi)):
-            self.region_table.setItem(row, col, self._region_item(f"{value:.{digits}g}", col == 0))
+            figures = max(digits, self.region_digits_spin.value()) if abs(value) >= 100 else digits
+            self.region_table.setItem(row, col, self._region_item(f"{value:.{figures}g}", col == 0))
         self._sync_region_shading()
 
     @staticmethod
@@ -29579,9 +29622,12 @@ class MainWindow(QMainWindow):
         # no other slice to take a lineshape from, and passing an
         # anchor for one would be describing a choice that isn't there.
         anchor = self.anchor_slice_spin.value() if (seed_mode == "apply_first" and len(prepared) > 1) else None
+        negative = ({"positive_intensity": False, "allow_negative_intensity": True}
+                    if self.allow_negative_checkbox.isChecked() else {})
         return {"prepared": prepared, "peak_defs": peak_defs,
-                "kwargs": dict(mode="rows", fit_regions=fit_regions,
+                "kwargs": dict(mode="rows", **negative, fit_regions=fit_regions,
                                show_report=False, show_warnings=False, seed_mode=seed_mode,
+                               baseline=self.peak_baseline_combo.currentData(),
                                anchor_slice=anchor,
                                amplitude_bound_regions=amplitude_bound_regions,
                                **sn_kwargs)}
@@ -29592,6 +29638,30 @@ class MainWindow(QMainWindow):
         fitted = processing_fitting.NMR2D_fit_slices(
             {"rows": plan["prepared"]}, plan["peak_defs"], **plan["kwargs"])
         return fitted["rows"]
+
+    def _on_allow_negative_clicked(self, checked: bool) -> None:
+        if checked:
+            QMessageBox.warning(self, "Negative intensities",
+                                processing_fitting.NEGATIVE_INTENSITY_WARNING)
+
+    def _warn_if_peaks_at_zero(self, results: list[dict]) -> None:
+        """One dialog for the whole fit, naming each peak that came out with
+        zero height and in how many slices."""
+        counts: dict[int, int] = {}
+        for result in results:
+            for i in result.get("zero_height_peaks") or []:
+                counts[i] = counts.get(i, 0) + 1
+        if not counts:
+            return
+        detail = "; ".join(f"peak {i + 1} in {n} of {len(results)} spectrum(s)/slice(s)"
+                           for i, n in sorted(counts.items()))
+        QMessageBox.warning(
+            self, "Peak not found",
+            f"No higher than the noise: {detail}. The peak is absent there, or inverted. If it is inverted "
+            "(e.g. inversion recovery), tick “Allow negative peak intensities” and fit again (an "
+            "inversion-recovery curve fit otherwise leaves those slices out); "
+            "otherwise a curve fitted to these heights may be wrong. The fit report says "
+            "whether the baseline was held.")
 
     #: Fraction of a region's own width, measured from either edge,
     #: that counts as "too close" for _warn_if_fit_near_region_edge --
@@ -29867,6 +29937,7 @@ class MainWindow(QMainWindow):
                 self._partial_series_stopped(results, n_slices)
                 return
             self._warn_if_fit_near_region_edge(results)
+            self._warn_if_peaks_at_zero(results)
             self._show_spectral_fit_results(spectrum, results)
 
         jobs.submit(self, jobs.Job(
@@ -29983,6 +30054,9 @@ class MainWindow(QMainWindow):
             reference_note = nb_series_fitting.reference_slice_note(slice_results)
             if reference_note:
                 note = f"{note}\n{reference_note}" if note else reference_note
+        curve_notes = self._curve_fit_notes(results)
+        if curve_notes:
+            note = f"{note}\n{curve_notes}" if note else curve_notes
         if note:
             summary = f"⚠ {note}\n\n{summary}"
         provenance = getattr(self, "_values_provenance", None)
@@ -30199,6 +30273,9 @@ class MainWindow(QMainWindow):
             series, model=model_key, shared=shared, custom_model=custom_model,
             p0=p0, bounds=bounds, fixed=fixed,
         )
+        for entry, one in zip(global_result["per_dataset"], series):
+            entry["warnings"] = one.get("warnings", [])
+            entry.setdefault("peak_label", one.get("label"))
         return global_result["per_dataset"], global_result
 
     def _curve_fit_advice(self, results) -> list:
@@ -30222,6 +30299,13 @@ class MainWindow(QMainWindow):
             return None
         self.relaxation_model_combo.setCurrentIndex(index)
         return f"the model is now “{self.relaxation_model_combo.currentText()}”."
+
+    @staticmethod
+    def _curve_fit_notes(results: list[dict]) -> str:
+        """Every peak's curve-fit warnings (slices left out of a T1), one a line."""
+        return "\n".join(f"{result.get('peak_label') or f'Peak {i + 1}'}: {warning}"
+                         for i, result in enumerate(results)
+                         for warning in result.get("warnings") or [])
 
     def _format_curve_fit_summary(self, results: list[dict], global_result: dict | None) -> str:
         """The Relaxation tab's own results text: the full, unit-carrying
@@ -30534,7 +30618,7 @@ class MainWindow(QMainWindow):
         mask = (notebook_fitting.build_region_mask(x, window) if window
                 else np.ones(x.size, dtype=bool))
         y, y_fit = measured[mask], np.asarray(result["y_fit"], dtype=float)[mask]
-        quality = notebook_fitting.fit_quality(y, y_fit, int(is_free.sum()))
+        quality = notebook_fitting.fit_quality(y, y_fit, int(is_free.sum()), noise_from=measured)
         total = float(np.sum((y - y.mean()) ** 2))
         r2 = 1.0 - float(np.sum((y - y_fit) ** 2)) / total if total else float("nan")
 
@@ -30582,7 +30666,7 @@ class MainWindow(QMainWindow):
                 notebook_csa.print_csa_fit_report(
                     result["x"], measured, result["y_fit"],
                     result["popt"], result["pcov"], result["is_free"],
-                    result["info"]["labels"], convention=result["convention"],
+                    result["info"]["labels"], convention=result["convention"], noise_from=measured,
                 )
         except Exception:  # noqa: BLE001
             pass
@@ -33234,6 +33318,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Fit failed", str(exc))
             return False
         result["peak_label"] = original.get("peak_label")
+        result["warnings"] = original.get("warnings", [])
         self._relaxation_fit_results[index] = result
         self._display_relaxation_peak(index)
         return True
@@ -33329,6 +33414,7 @@ class MainWindow(QMainWindow):
                 self._partial_series_stopped(results, n_slices)
                 return
             self._warn_if_fit_near_region_edge(results)
+            self._warn_if_peaks_at_zero(results)
             self._show_spectral_fit_results(spectrum, results)
             self._run_curve_fit(results, len(results), spectrum, persist_to=spectrum)
 
@@ -33425,8 +33511,13 @@ class MainWindow(QMainWindow):
             parts.append(f"reduced χ² {quality['reduced_chi2']:.3g}")
         text = "  ·  ".join(parts)
         warnings = result.get("warnings") or []
-        if warnings:
-            text += ("\n" if text else "") + "At a bound: " + "; ".join(warnings)
+        at_bound = [w for w in warnings if " near " in w]
+        if at_bound:
+            text += ("\n" if text else "") + "At a bound: " + "; ".join(at_bound)
+        for other in (w for w in warnings if " near " not in w):
+            text += ("\n" if text else "") + other
+        if result.get("negative_allowed"):
+            text += ("\n" if text else "") + "Negative peak intensities allowed."
         return text
 
     def _clear_spectral_fit_report(self) -> None:
@@ -33789,6 +33880,7 @@ class MainWindow(QMainWindow):
             "peak_fixed_params": peak_fixed_params,
             "regions": regions,
             "integration_method": self.integration_method_combo.currentData(),
+            "region_digits": self.region_digits_spin.value(),
             "auto_region_threshold": self.auto_region_threshold_spin.value(),
             "auto_region_mode": self.auto_region_mode_combo.currentData(),
             "auto_regions_note": getattr(self, "_auto_regions_note", ""),
@@ -33820,6 +33912,8 @@ class MainWindow(QMainWindow):
             "anchor_slice": self.anchor_slice_spin.value(),
             "amplitude_bound_regions": self.amplitude_bound_regions_checkbox.isChecked(),
             "fit_within_regions": self.fit_within_regions_checkbox.isChecked(),
+            "peak_baseline": self.peak_baseline_combo.currentData(),
+            "peak_allow_negative": self.allow_negative_checkbox.isChecked(),
             "sn_noise_region": self.sn_noise_region_edit.text(),
             "sn_threshold": self.sn_threshold_spin.value(),
             "results_text": self.analysis_results_label.text(),
@@ -33940,6 +34034,7 @@ class MainWindow(QMainWindow):
         self._on_auto_region_mode_changed()
         self.auto_region_threshold_spin.setValue(float(state.get("auto_region_threshold", 5.0)))
         self._auto_regions_note = state.get("auto_regions_note", "") or ""
+        self.region_digits_spin.setValue(int(state.get("region_digits", 4)))
 
     def _restore_analysis_state(self, spectrum) -> None:
         self.peak_table.setRowCount(0)
@@ -33986,6 +34081,8 @@ class MainWindow(QMainWindow):
             self.anchor_slice_spin.setValue(1)
             self.amplitude_bound_regions_checkbox.setChecked(False)
             self.fit_within_regions_checkbox.setChecked(True)
+            self.peak_baseline_combo.setCurrentIndex(0)
+            self.allow_negative_checkbox.setChecked(False)
             self.sn_noise_region_edit.clear()
             self.sn_threshold_spin.setValue(3.0)
             self._restore_region_options({})
@@ -34063,6 +34160,11 @@ class MainWindow(QMainWindow):
             # States saved before this option existed always fitted
             # inside the regions -- restore that, not a new default.
             self.fit_within_regions_checkbox.setChecked(state.get("fit_within_regions", True))
+            # A state saved before this option holds results fitted with the
+            # baseline fixed, so that is what it restores.
+            self.peak_baseline_combo.setCurrentIndex(
+                max(self.peak_baseline_combo.findData(state.get("peak_baseline", "fixed")), 0))
+            self.allow_negative_checkbox.setChecked(state.get("peak_allow_negative", False))
             self.sn_noise_region_edit.setText(state.get("sn_noise_region", ""))
             self.sn_threshold_spin.setValue(state.get("sn_threshold", 3.0))
             self._restore_region_options(state)

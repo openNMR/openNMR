@@ -22,10 +22,10 @@ def _window(tmp_path, monkeypatch, n_f1=5):
 
 def _whole_axis(window, index=0):
     """The middle half of the axis (a baseline needs points outside the region),
-    to 3 decimals so the region table holds it exactly."""
+    to the region table's own 4 significant figures so it holds it exactly."""
     x = np.asarray(window.session.spectra[index].axes[-1].ppm, dtype=float)
     span = x.max() - x.min()
-    return round(float(x.min() + span / 4), 3), round(float(x.max() - span / 4), 3)
+    return float(f"{x.min() + span / 4:.4g}"), float(f"{x.max() - span / 4:.4g}")
 
 
 def test_integrating_the_series_directly_enables_the_export(qapp, tmp_path, monkeypatch):

@@ -400,7 +400,7 @@ def NMR2D_fit_csa_slices(slices, p0, mode="rows", convention="Haeberlen", static
                 y_model_ref = evaluate_csa_fit(ref_x_sorted, ref_popt, ref_fit_info)
                 print_csa_fit_report(ref_x_sorted[mask], y_ref_sorted[mask], y_model_ref[mask],
                                       ref_popt, ref_pcov, ref_is_free, ref_fit_info["labels"],
-                                      convention=convention)
+                                      convention=convention, noise_from=y_ref_sorted)
 
         # ----- per-slice fit -----
         for i, s in enumerate(group_traces):
@@ -499,7 +499,8 @@ def NMR2D_fit_csa_slices(slices, p0, mode="rows", convention="Haeberlen", static
             mask_full = build_region_mask(x_sorted, fit_regions) if fit_regions is not None \
                 else np.ones_like(x_sorted, dtype=bool)
             y_model = evaluate_csa_fit(x_sorted, popt, fit_info)
-            metrics = fit_quality(y_sorted[mask_full], y_model[mask_full], len(popt))
+            metrics = fit_quality(y_sorted[mask_full], y_model[mask_full], len(popt),
+                                  noise_from=y_sorted)
 
             fit_result = {
                 "slice": s, "slice_type": slice_type,

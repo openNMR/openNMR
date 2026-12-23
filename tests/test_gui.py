@@ -11311,8 +11311,9 @@ def test_main_window_fitting_tab_has_three_collapsible_sections(qapp):
     analysis = [s.title() for s in applications_tab.findChildren(CollapsibleSection)]
     # DNP (2026-09-30), Signal-to-Noise (2026-10-12) and CP Build-up joined
     # them, then moved to Integrate with the integration regions (2026-10-16).
-    assert analysis[:2] == ["eNMR", "Imaging"]
-    assert analysis[2].startswith("Electrochemistry")   # 2026-11-20
+    assert analysis[0] == "Custom Workflows"            # 2026-12-21, first in Apply
+    assert analysis[1:3] == ["eNMR", "Imaging"]
+    assert analysis[3].startswith("Electrochemistry")   # 2026-11-20
     integrate_tab = window.side_tabs.widget(side.index("Integration"))
     assert [s.title() for s in integrate_tab.findChildren(CollapsibleSection)] == [
         "Integration Regions", "DNP", "Enhancement", "Field Sweep Profile",
@@ -11400,9 +11401,10 @@ def test_main_window_applications_is_its_own_top_level_button(qapp):
     sections = applications_tab.findChildren(CollapsibleSection)
     # DNP, Signal-to-Noise and CP Build-up moved to Integrate (2026-10-16).
     titles = [s.title() for s in sections]
-    assert titles[:2] == ["eNMR", "Imaging"]
-    assert len(titles) == 4 and titles[2].startswith("Electrochemistry")   # 2026-11-20
-    assert titles[3].startswith("Plot other data")                          # 2026-11-22
+    assert titles[0] == "Custom Workflows"                                  # 2026-12-21
+    assert titles[1:3] == ["eNMR", "Imaging"]
+    assert len(titles) == 5 and titles[3].startswith("Electrochemistry")   # 2026-11-20
+    assert titles[4].startswith("Plot other data")                          # 2026-11-22
 
     enmr_section = _enclosing_collapsible_section(window.enmr_voltage_label)
     imaging_section = _enclosing_collapsible_section(window.imaging_max_gradient_spin)

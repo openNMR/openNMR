@@ -21,8 +21,13 @@ Workflow (2D)
 or, end-to-end, ``NMR2D_workflow``.
 """
 
+import warnings as _warnings
 import numpy as np
 from ..processing import multiplets as _multiplets
+from ..processing.fitting import (
+    BASELINE_MODES, NEGATIVE_INTENSITY_WARNING, add_zero_height_warning,
+    estimate_fit_noise, fit_quality,
+)
 import matplotlib.pyplot as plt
 from scipy.optimize import curve_fit
 
@@ -443,7 +448,7 @@ def enforce_positive_intensity(popt, peak_defs):
 
 def fit_spectrum(results, peak_defs, fit_regions=None, use_normalised=True, x_unit="ppm",
                   baseline_regions=None, baseline_sigma=2.5, baseline_max_iter=10,
-                  positive_intensity=True, allow_negative_intensity=False):
+                  positive_intensity=True, allow_negative_intensity=False, baseline="fit"):
     """
     Fit an NMR spectrum using nonlinear least squares.
 
@@ -492,6 +497,13 @@ def fit_spectrum(results, peak_defs, fit_regions=None, use_normalised=True, x_un
         e.g. an inversion-recovery slice before the null point, or a
         difference spectrum (see :func:`nmrtools.arithmetic.combine_spectra`).
         A per-peak ``bounds`` entry in ``peak_defs`` still overrides this.
+    baseline : {"fit", "fixed", "none"}, optional
+        The straight line under the peaks. "fit" (default): b0 and b1 are
+        fitted with the peaks, starting from the robust estimate, so their
+        uncertainty is part of every 1-sigma. "fixed": hold the estimate
+        (the behaviour before 0.14.1; peak tails near the edges can bias it,
+        and widths and eta with it). "none": no baseline (data already
+        baseline-corrected).
 
     Returns
     -------
@@ -521,6 +533,8 @@ def fit_spectrum(results, peak_defs, fit_regions=None, use_normalised=True, x_un
     x_ref : float
         Reference x-value used for the baseline.
     """
+    if not positive_intensity or allow_negative_intensity:
+        _warnings.warn(NEGATIVE_INTENSITY_WARNING, UserWarning, stacklevel=2)
 
     if x_unit == "ppm":
         x_full = results["x_ppm"]
@@ -558,9 +572,11 @@ def fit_spectrum(results, peak_defs, fit_regions=None, use_normalised=True, x_un
         allow_negative_intensity=allow_negative_intensity,
     )
 
-    # Baseline is estimated from baseline-only regions and then held
-    # fixed during peak fitting.
-    is_free[-2:] = False
+    if baseline not in BASELINE_MODES:
+        raise ValueError(f"baseline must be one of {BASELINE_MODES}, not {baseline!r}.")
+    if baseline == "none":
+        p0[-2:] = 0.0
+    is_free[-2:] = baseline == "fit"
 
     lower, upper = build_bounds(peak_defs, positive_intensity=positive_intensity,
                                  allow_negative_intensity=allow_negative_intensity)
@@ -577,10 +593,38 @@ def fit_spectrum(results, peak_defs, fit_regions=None, use_normalised=True, x_un
         if val < lo or val > hi:
             print("BAD INITIAL PARAMETER", i, "value=", val, "bounds=", lo, hi)
 
-    popt_free, pcov_free = _fit_progress.limited_curve_fit(
-        _fit_progress.tracked(model_wrapper, y, n_free=int(is_free.sum())), x, y, p0=p0[is_free], bounds=(lower[is_free], upper[is_free]),
-        label="The spectral fit",
-    )
+    def solve():
+        popt_free, pcov_free = _fit_progress.limited_curve_fit(
+            _fit_progress.tracked(model_wrapper, y, n_free=int(is_free.sum())), x, y, p0=p0[is_free], bounds=(lower[is_free], upper[is_free]),
+            label="The spectral fit",
+        )
+        return popt_free, pcov_free
+
+    # "fit" is solved in two steps: first with the baseline held, then with it
+    # released from that answer. Released from the start, a peak that does not
+    # yet overlap its line (a drifting series) has almost no gradient, and the
+    # baseline is moved instead while the peak wanders off.
+    # A peak pushed to zero height by its lower bound (an inverted or absent
+    # peak) keeps the baseline held: a freed baseline lets the fit invent a
+    # broad peak elsewhere to soak up what the model cannot describe.
+    if baseline == "fit":
+        is_free[-2:] = False
+        popt_free, pcov_free = solve()
+        first = reconstruct_full(p0, popt_free, is_free)
+        heights, start = [], 0
+        for peak in peak_defs:
+            names = _peak_param_names(peak)
+            i = start + names.index("A")
+            if is_free[i] and lower[i] == 0:
+                heights.append(first[i])
+            start += len(names)
+        # Not after "stop, keeping the best": no second fit is started.
+        if not _fit_progress.stopped_early() and all(h > 1e-6 * np.ptp(y) for h in heights):
+            p0 = first
+            is_free[-2:] = True
+            popt_free, pcov_free = solve()
+    else:
+        popt_free, pcov_free = solve()
 
     popt = reconstruct_full(p0, popt_free, is_free)
 
@@ -604,6 +648,12 @@ def fit_spectrum(results, peak_defs, fit_regions=None, use_normalised=True, x_un
         return popt
 
     final_popt = rescale_params(popt, scale) if use_normalised else popt
+    if use_normalised:
+        # The covariance goes back to raw units with the parameters: without
+        # this the amplitude 1-sigmas (and so the integral errors) were
+        # smaller than the truth by the data's own maximum.
+        unit = rescale_params(np.ones_like(popt), scale)[is_free]
+        pcov_free = np.asarray(pcov_free) * np.outer(unit, unit)
 
     return final_popt, pcov_free, is_free, scale, x_ref
 
@@ -708,15 +758,6 @@ def compute_integral_errors(popt, pcov, peak_defs, integrals):
     return errors
 
 
-def fit_quality(y, y_fit, n_params):
-    """Compute RMSE, chi-squared, and reduced chi-squared."""
-    residual = y - y_fit
-    rmse = np.sqrt(np.mean(residual ** 2))
-    chi2 = np.sum(residual ** 2)
-    red_chi2 = chi2 / max(len(y) - n_params, 1)
-    return {"rmse": rmse, "chi2": chi2, "reduced_chi2": red_chi2}
-
-
 def expand_pcov(pcov_free, mask, n_full):
     """Expand the free-parameter covariance matrix to the full parameter count."""
     pcov_full = np.zeros((n_full, n_full), dtype=float)
@@ -812,7 +853,7 @@ def extract_params_and_errors(popt, pcov, peak_defs, is_free):
 
 
 def print_fit_report(x, y, popt, pcov, peak_defs, warnings, is_free, components=None,
-                      save_txt=False, txt_filename="fit_report.txt"):
+                      save_txt=False, txt_filename="fit_report.txt", noise_from=None, metrics=None):
     """Print (and optionally save) a human-readable report of fitted
     parameters, uncertainties, integrals, and fit-quality metrics."""
 
@@ -823,7 +864,8 @@ def print_fit_report(x, y, popt, pcov, peak_defs, warnings, is_free, components=
         _, components = evaluate_fit(x, popt, peak_defs, x_ref=np.mean(x), return_components=True)
 
     y_fit = np.sum(components, axis=0)
-    metrics = fit_quality(y, y_fit, n_params)
+    if metrics is None:
+        metrics = fit_quality(y, y_fit, n_params, noise_from=noise_from)
     integrals, integrals_norm = compute_integrals(x, components)
 
     report = []
@@ -1133,7 +1175,8 @@ def NMRFitWorkflow(datapath, peak_defs, procno=1, fit_regions=None, baseline_reg
                     positive_intensity=True, allow_negative_intensity=False,
                     save_csv=False, csv_filename="fit_results.csv",
                     save_report=False, report_filename="fit_report.txt",
-                    save_fig=False, fig_name='nmr_fit_plot', save_format='png'):
+                    save_fig=False, fig_name='nmr_fit_plot', save_format='png',
+        baseline="fit"):
     """
     Fit a 1D Bruker NMR spectrum using predefined peak models.
 
@@ -1230,7 +1273,7 @@ def NMRFitWorkflow(datapath, peak_defs, procno=1, fit_regions=None, baseline_reg
     popt, pcov_free, is_free, scale, x_ref = fit_spectrum(
         results, peak_defs, fit_regions=fit_regions, use_normalised=normalise,
         baseline_regions=baseline_regions, baseline_sigma=baseline_sigma,
-        baseline_max_iter=baseline_max_iter, x_unit=x_unit,
+        baseline_max_iter=baseline_max_iter, baseline=baseline, x_unit=x_unit,
         positive_intensity=positive_intensity, allow_negative_intensity=allow_negative_intensity,
     )
 
@@ -1247,13 +1290,12 @@ def NMRFitWorkflow(datapath, peak_defs, procno=1, fit_regions=None, baseline_reg
     if amplitude_locked_positive:
         popt = enforce_positive_intensity(popt, peak_defs)
     else:
-        print("\n[WARNING] Negative peak intensities are enabled "
-              "(positive_intensity=False or allow_negative_intensity=True). "
-              "This may produce non-physical fits in NMR spectra.\n")
+        print(f"\n[WARNING] {NEGATIVE_INTENSITY_WARNING}\n")
 
     lower, upper = build_bounds(peak_defs, positive_intensity=positive_intensity,
                                  allow_negative_intensity=allow_negative_intensity)
     warnings = check_bound_hits(popt, pcov, is_free, lower, upper, peak_defs)
+    warnings, _zero = add_zero_height_warning(warnings, popt, peak_defs, y, is_free, lower, baseline)
 
     if show_components:
         y_model, components = evaluate_fit(x_fit, popt, peak_defs, x_ref=x_ref, return_components=True)
@@ -1280,7 +1322,8 @@ def NMRFitWorkflow(datapath, peak_defs, procno=1, fit_regions=None, baseline_reg
 
     if show_report:
         print_fit_report(x_fit, y_fit, popt, pcov, peak_defs, warnings, is_free,
-                          components=components, save_txt=save_report, txt_filename=report_filename)
+                          components=components, save_txt=save_report, txt_filename=report_filename,
+                          noise_from=results["real_spectrum"])
 
     if save_csv:
         import csv
@@ -1380,7 +1423,8 @@ def NMR2D_fit_slices(slices, peak_defs, mode="rows", fit_regions=None,
                       allow_negative_intensity=False, sn_threshold=3,
                       show_report=False, show_warnings=True,
                       plot_integrals=False, integral_x_axis="shift",
-                      integral_normalised=False, integral_show_errors=True):
+                      integral_normalised=False, integral_show_errors=True,
+        baseline="fit"):
     """
     Fit one or more extracted 2D NMR slices (rows and/or columns).
 
@@ -1495,7 +1539,7 @@ def NMR2D_fit_slices(slices, peak_defs, mode="rows", fit_regions=None,
         popt, pcov_free, is_free, scale, x_ref = fit_spectrum(
             results, local_peak_defs, fit_regions=fit_regions,
             use_normalised=normalise, baseline_regions=baseline_regions,
-            baseline_sigma=baseline_sigma, baseline_max_iter=baseline_max_iter,
+            baseline_sigma=baseline_sigma, baseline_max_iter=baseline_max_iter, baseline=baseline,
             x_unit=x_unit,
             positive_intensity=positive_intensity, allow_negative_intensity=allow_negative_intensity,
         )
@@ -1520,11 +1564,15 @@ def NMR2D_fit_slices(slices, peak_defs, mode="rows", fit_regions=None,
         # so the comparison data must be too, not the unrelated
         # min-max-normalised field (see the note there for why).
         y_fit_data = results["real_spectrum"]
-        metrics = fit_quality(y_fit_data, y_fit, len(popt))
+        mask = build_region_mask(np.asarray(results["x_ppm" if x_unit == "ppm" else "x_Hz"]), fit_regions)
+        metrics = fit_quality(y_fit_data[mask], y_fit[mask], int(np.sum(is_free)),
+                              noise_from=y_fit_data)
 
         lower, upper = build_bounds(local_peak_defs, positive_intensity=positive_intensity,
                                      allow_negative_intensity=allow_negative_intensity)
         warnings = check_bound_hits(popt, pcov, is_free, lower, upper, local_peak_defs)
+        warnings, zero_height = add_zero_height_warning(
+            warnings, popt, local_peak_defs, y, is_free, lower, baseline)
 
         fit_result = {
             "slice": s,
@@ -1542,6 +1590,8 @@ def NMR2D_fit_slices(slices, peak_defs, mode="rows", fit_regions=None,
 
             "fit_quality": metrics,
             "warnings": warnings,
+            "zero_height_peaks": zero_height,
+            "negative_allowed": not positive_intensity or allow_negative_intensity,
             "peak_defs": local_peak_defs,
         }
 
@@ -1593,7 +1643,7 @@ def NMR2D_print_fit_report(fit, peak_defs=None, slice_index=None, slice_shift=No
             x=fit["x"], y=fit["y"], popt=fit["popt"], pcov=fit["pcov"],
             peak_defs=peak_defs if peak_defs is not None else fit.get("peak_defs", []),
             warnings=fit.get("warnings", []), is_free=fit["is_free"],
-            components=fit.get("components"),
+            components=fit.get("components"), metrics=fit.get("fit_quality"),
         )
     else:
         print("Fit report unavailable: fit dictionary does not contain the required fitting information.")
@@ -1869,7 +1919,8 @@ def NMR2D_workflow(datapath, peak_defs=None, procno=1,
                     integral_show_errors=True, peak_labels=None,
                     normalise_slices=False,
                     save_fig=False, fig_name='nmr_2d_slices',
-                    integral_fig_name='nmr_2d_integrals', save_format='png'):
+                    integral_fig_name='nmr_2d_integrals', save_format='png',
+        baseline="fit"):
     """
     High-level, end-to-end workflow for analysing selected rows and/or
     columns from a Bruker 2D NMR spectrum: import once, extract, fit,
@@ -1947,7 +1998,7 @@ def NMR2D_workflow(datapath, peak_defs=None, procno=1,
             fits = NMR2D_fit_slices(
                 slices, peak_defs=peak_defs, mode=mode,
                 fit_regions=fit_regions, baseline_regions=baseline_regions,
-                baseline_sigma=baseline_sigma, baseline_max_iter=baseline_max_iter,
+                baseline_sigma=baseline_sigma, baseline_max_iter=baseline_max_iter, baseline=baseline,
                 normalise=normalise, positive_intensity=positive_intensity,
                 allow_negative_intensity=allow_negative_intensity,
                 # Reports/warnings are printed here (per-slice, right

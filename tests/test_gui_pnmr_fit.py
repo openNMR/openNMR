@@ -143,7 +143,7 @@ def test_fit_finds_the_seven_binomial_peaks(fitted):
     table = panel.results_peaks_table
     assert table.rowCount() == 7
     assert table.item(1, 0).text() == "-40.00 (fixed)"
-    assert table.item(3, 3).text().startswith("31.2")
+    assert table.item(3, 3).text().startswith(("31.2", "31.3"))   # 31.25 rounds either way
     assert table.item(1, 5).text() == "Na1: NN:5Br-+1Cl- NNN:12Na+ (100%)"
     assert "7 peak(s) from 28 predicted environment(s)" in panel.results_label.text()
 

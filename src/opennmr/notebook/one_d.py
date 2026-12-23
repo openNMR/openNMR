@@ -169,7 +169,7 @@ def NMR1dimport(data_path, procno=1, mass=1, f1p=0, f2p=0, VOCS=False,
     true_centre = O1 - SR
     xmin = true_centre - SW / 2
     xmax = true_centre + SW / 2
-    xAxHz = np.linspace(xmax, xmin, num=int(SI))
+    xAxHz = xmax - np.arange(int(SI)) * (SW / int(SI))
     xAxppm = xAxHz / SF
     real_spectrum = real_spectrum * 2 ** NC_proc
     imag_spectrum = imag_spectrum * 2 ** NC_proc

@@ -56,7 +56,7 @@ from scipy.optimize import least_squares
 from .combined_fitting import (_default_bounds, _derived, _fmt, _get, _set, fit_combined,
                                site_parameter_names)
 from .combined_hamiltonian import Site, _broaden_site, _site_sticks, _check_scheme
-from .fitting import build_region_mask, fit_quality
+from .fitting import build_region_mask, fit_quality, estimate_fit_noise
 from .utils import _GAMMA_DF
 from ..core import fit_progress as _fit_progress
 
@@ -706,6 +706,15 @@ def fit_multi(experiments, sites_by_nucleus, scopes=None, amounts=None, vary=Non
     else:
         theta, cov, chi2_red = np.zeros(0), np.zeros((0, 0)), float("nan")
     values = values_of(theta)
+    if free.any():
+        # The weights above are each spectrum's residual rmse, so s2 is ~1
+        # whatever the misfit. The reported value uses the data's own noise.
+        total = 0.0
+        for dd, block in zip(data, np.split(residuals(theta), np.cumsum(
+                [int(d["mask"].sum()) for d in data])[:-1])):
+            noise = estimate_fit_noise(dd["y"])
+            total += float(np.sum((block * dd["sigma"] / noise) ** 2))
+        chi2_red = total / dof
     errors = dict.fromkeys(keys, None)
     free_keys = [k for k, f in zip(keys, free) if f]
     for j, key in enumerate(free_keys):
@@ -795,7 +804,8 @@ def fit_multi(experiments, sites_by_nucleus, scopes=None, amounts=None, vary=Non
     result["joint_quality"] = {"reduced_chi2": chi2_red, "evaluations": calls[0]}
     result["log"] += (f"\nJoint refinement: {int(free.sum())} free parameters across "
                       f"{len(experiments)} spectra, {calls[0]} evaluations, reduced χ² "
-                      f"{chi2_red:.3g} (each spectrum weighted by its own residual noise).")
+                      f"{chi2_red:.3g} (from each spectrum's own noise level; the fit weights each "
+                      "spectrum by its residual rmse).")
     tick(n_steps, "Done")
     return result
 

@@ -37,6 +37,7 @@ an arbitrary (t, y) array directly with :func:`fit_relaxation`.
 
 import numpy as np
 import matplotlib.pyplot as plt
+import warnings as _warnings
 from math import floor, log10
 from scipy.optimize import curve_fit
 
@@ -47,6 +48,7 @@ from .plotting import setup_plotting, apply_tick_style, apply_spine_style, save_
 from .fitting import build_region_mask, estimate_baseline_robust, estimate_noise_level, NMR2D_fit_slices
 from .two_d import NMR2dimport, NMR2D_get_slices, NMR2D_plot_slices, prepare_trace_for_fit
 from ..processing import relaxometry as _relaxometry
+from ..processing.relaxation import inversion_exclusion
 from ..processing.relaxometry import triexponential_decay, triexponential_recovery  # noqa: F401
 
 # numpy >= 2.0 renamed trapz -> trapezoid
@@ -412,6 +414,8 @@ def print_relaxation_report(fit):
     mq = fit["fit_quality"]
     print(f"\n  RMSE          = {mq['rmse']:.4g}")
     print(f"  Reduced chi^2 = {mq['reduced_chi2']:.4g}")
+    for warning in fit.get("warnings") or []:
+        print(f"\n  [WARNING] {warning}")
     print("=" * 50 + "\n")
 
 
@@ -700,9 +704,15 @@ def NMR2D_fit_relaxation(fits, model="inversion_recovery", vdlist=None,
                     if len(fit.get("integral_errors", [])) > peak_i else None
                     for fit in fits]
             if all(e is not None and np.isfinite(e) for e in errs):
-                y_err = np.array(errs)[order]
+                # A fit to (near) noise-free data gives errors that are only
+                # rounding, differing by orders of magnitude: as weights
+                # they would let one point decide the curve.
+                heights = np.abs(y[np.isfinite(y)])
+                floor = 1e-6 * heights.max() if heights.size else 0.0
+                y_err = np.maximum(np.array(errs, dtype=float)[order], floor)
 
-        valid = np.isfinite(y)
+        keep, note = inversion_exclusion(fits, peak_i, model)
+        valid = np.isfinite(y) & keep[order]
         if y_err is not None:
             valid &= np.isfinite(y_err)
 
@@ -713,6 +723,9 @@ def NMR2D_fit_relaxation(fits, model="inversion_recovery", vdlist=None,
         label = (peak_labels[peak_i] if peak_labels is not None and peak_i < len(peak_labels)
                  else f"Peak {peak_i + 1}")
         fit_result["peak_label"] = label
+        fit_result["warnings"] = [note] if note else []
+        if note:
+            _warnings.warn(f"{label}: {note}", UserWarning, stacklevel=2)
         results.append(fit_result)
 
         if show_report:
@@ -996,7 +1009,8 @@ def NMR2D_relaxation_workflow(datapath, procno=1,
                                font='Arial', fontsize=12, pl_width=3.375, pl_height=3.375,
                                tick_dir='in', tick_length=4.0, tick_width=1.0, tick_pad=4.0,
                                tick_number=None, show_top_spine=False, show_right_spine=False,
-                               save_fig=False, fig_name='nmr_relaxation', save_format='png'):
+                               save_fig=False, fig_name='nmr_relaxation', save_format='png',
+        baseline="fit"):
     """
     High-level, end-to-end T1/T2/T1rho relaxation workflow for a
     Bruker pseudo-2D dataset: import once, extract slices, build an
@@ -1155,7 +1169,7 @@ def NMR2D_relaxation_workflow(datapath, procno=1,
         series = NMR2D_fit_slices(
             slices, peak_defs=peak_defs, mode=mode,
             fit_regions=fit_regions, baseline_regions=baseline_regions,
-            baseline_sigma=baseline_sigma, baseline_max_iter=baseline_max_iter,
+            baseline_sigma=baseline_sigma, baseline_max_iter=baseline_max_iter, baseline=baseline,
             normalise=normalise, positive_intensity=positive_intensity,
             allow_negative_intensity=allow_negative_intensity,
             sn_threshold=sn_threshold, noise_region=noise_region,

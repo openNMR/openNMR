@@ -47,6 +47,7 @@ plain array of delays in seconds), keeping processing/ modules IO-free.
 from __future__ import annotations
 
 import re
+import warnings as _warnings
 from math import floor, log10
 
 import numpy as np
@@ -2141,6 +2142,8 @@ def format_relaxation_report(fit, title: str | None = None, width: int = 66) -> 
         fraction = decay_fraction(fit.get("y", []))
     if np.isfinite(fraction):
         lines.append(f"    final I/I₀     = {fraction:.4g}  ({fraction * 100:.1f}%)")
+    for warning in fit.get("warnings") or []:
+        lines.extend(_wrap(f"Warning: {warning}", width))
     lines.append(rule)
     return "\n".join(lines)
 
@@ -2471,6 +2474,41 @@ def _get_delays(fits, vdlist):
     return np.array([vdlist_seconds[i - 1] for i in indices], dtype=float)
 
 
+#: Recovery models whose signal may start inverted.
+INVERSION_MODELS = ("inversion_recovery", "biexponential_recovery",
+                    "stretched_recovery", "triexponential_recovery")
+
+
+def inversion_exclusion(fits, peak_index: int, model: str, custom_model=None):
+    """Which slices an inversion-recovery curve fit of one peak may use.
+
+    With positive-only peak fitting an inverted peak comes out at zero
+    height. That is not a measurement of zero, and fitting it as one biases
+    T1 (0.8 s read as 1.1 s at signal-to-noise 100). Such slices are left
+    out. Decays and saturation recovery keep their zeros: there they are data.
+
+    Returns ``(keep, message)``: a boolean per entry of ``fits`` and the
+    warning to report, or None.
+    """
+    keep = np.ones(len(fits), dtype=bool)
+    if custom_model is not None or model not in INVERSION_MODELS:
+        return keep, None
+    zero = np.array([peak_index in (fit.get("zero_height_peaks") or [])
+                     and not fit.get("negative_allowed") for fit in fits])
+    if not zero.any():
+        return keep, None
+    advice = ("Allow negative peak intensities and fit the spectra again to use every point "
+              "(recommended, especially at low signal-to-noise).")
+    spec = RELAXATION_MODELS.get(model) or {}
+    remaining = int(len(fits) - zero.sum())
+    if remaining <= len(spec.get("params", ())):
+        return keep, (f"{int(zero.sum())} slice(s) have no positive peak height (most likely "
+                      f"inverted) and only {remaining} others remain, too few to fit, so all "
+                      f"were used. Do not trust the fitted times. " + advice)
+    return ~zero, (f"{int(zero.sum())} slice(s) left out of this fit: the peak had no positive "
+                   f"height there (most likely inverted). " + advice)
+
+
 def NMR2D_fit_relaxation(fits, model: str = "inversion_recovery", vdlist=None,
                           peak_labels=None, normalised=False, value_source="integral",
                           use_errors=True, fixed=None, show_report=True,
@@ -2649,9 +2687,15 @@ def NMR2D_fit_relaxation(fits, model: str = "inversion_recovery", vdlist=None,
                         if len(fit.get("integral_errors", [])) > peak_i else None
                         for fit in fits]
             if all(e is not None and np.isfinite(e) for e in errs):
-                y_err = np.array(errs)[order]
+                # A fit to (near) noise-free data gives errors that are only
+                # rounding, differing by orders of magnitude: as weights
+                # they would let one point decide the curve.
+                heights = np.abs(y[np.isfinite(y)])
+                floor = 1e-6 * heights.max() if heights.size else 0.0
+                y_err = np.maximum(np.array(errs, dtype=float)[order], floor)
 
-        valid = np.isfinite(y)
+        keep, note = inversion_exclusion(fits, peak_i, model, custom_model)
+        valid = np.isfinite(y) & keep[order]
         if y_err is not None:
             valid &= np.isfinite(y_err)
 
@@ -2665,8 +2709,12 @@ def NMR2D_fit_relaxation(fits, model: str = "inversion_recovery", vdlist=None,
         label = (peak_labels[peak_i] if peak_labels is not None and peak_i < len(peak_labels)
                  else _default_peak_label(fits, peak_i, value_source))
         fit_result["peak_label"] = label
+        fit_result["warnings"] = [note] if note else []
+        if note:
+            _warnings.warn(f"{label}: {note}", UserWarning, stacklevel=2)
         results.append(fit_result)
         series.append({
+            "warnings": fit_result["warnings"],
             "t": t_peak[valid], "y": y[valid],
             "y_err": None if y_err is None else y_err[valid], "label": label,
         })

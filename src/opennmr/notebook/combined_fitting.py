@@ -229,7 +229,8 @@ def fit_combined(results, sites, vary=None, fixed=None, bounds=None, larmor_Hz=N
                  mas_Hz=0.0, order="second", transitions="all", rotor_angle="magic",
                  n_zcw=None, fit_regions=None, baseline_regions=None, fit_baseline=False,
                  estimate_amounts=True, max_nfev=None, fit_mas=False, mas_window_Hz=500.0,
-                 mas_scan_points=41, mas_bounds_Hz=None, observe=None, powder_scheme=None):
+                 mas_scan_points=41, mas_bounds_Hz=None, observe=None, powder_scheme=None,
+                 restarts=8):
     """
     Fit Solid-state NMR sites to a 1D spectrum.
 
@@ -264,6 +265,13 @@ def fit_combined(results, sites, vary=None, fixed=None, bounds=None, larmor_Hz=N
     observe : the spectrum's nucleus (default: ``results['nuclide']``
         when a site is of it, else the first unlinked site's). Sites of
         other nuclei are placed on its scale (module docstring).
+    restarts : number of perturbed starting points tried when the fit leaves
+        residuals well above the noise (reduced chi^2 > 1.3 and rmse > 0.5 %
+        of the tallest point), which is what a local minimum looks like.
+        They are screened on a coarse powder set, the best is refitted in
+        full and kept only if its chi^2 is at least 1 % lower. The starts are
+        pseudo-random with a fixed seed, so a fit is reproducible. 0: off.
+        This lowers the risk of a local minimum; it cannot exclude one.
 
     Returns
     -------
@@ -279,6 +287,103 @@ def fit_combined(results, sites, vary=None, fixed=None, bounds=None, larmor_Hz=N
         ``quality`` (R^2, RMSE, reduced chi^2), ``warnings``, ``log``,
         ``settings``.
     """
+    kwargs = dict(vary=vary, fixed=fixed, bounds=bounds, larmor_Hz=larmor_Hz, mas_Hz=mas_Hz,
+                  order=order, transitions=transitions, rotor_angle=rotor_angle, n_zcw=n_zcw,
+                  fit_regions=fit_regions, baseline_regions=baseline_regions,
+                  fit_baseline=fit_baseline, estimate_amounts=estimate_amounts,
+                  max_nfev=max_nfev, fit_mas=fit_mas, mas_window_Hz=mas_window_Hz,
+                  mas_scan_points=mas_scan_points, mas_bounds_Hz=mas_bounds_Hz,
+                  observe=observe, powder_scheme=powder_scheme)
+    fit = _fit_combined_once(results, sites, **kwargs)
+    if not _misfit(fit) or _fit_progress.stopped_early():
+        return fit
+    tried = 0
+    if restarts and any(p["free"] for p in fit["parameters"]):
+        fit, tried = _restart(results, as_sites(sites), fit, int(restarts), kwargs)
+    note = (f"{tried} perturbed restarts were tried" if tried else "No restarts were tried")
+    fit["log"] += f"\nMisfit check: {note}; reduced chi^2 {fit['quality']['reduced_chi2']:.3g}."
+    if _misfit(fit):
+        fit["warnings"].insert(0, (
+            f"The residuals are {fit['quality']['reduced_chi2']:.3g} times the noise variance "
+            "(reduced chi^2): this may be a local minimum, or the model may be missing "
+            f"something. {note}. Try other starting values (fit_combined_multistart) and "
+            "look at the residual."))
+    return fit
+
+
+#: A fit is suspect when both hold: its residuals exceed the noise, and they
+#: are not negligible beside the signal (very clean data always has a large
+#: reduced chi^2 from tiny model imperfections).
+_MISFIT_REDUCED_CHI2 = 1.3
+_MISFIT_RMSE_FRACTION = 0.005
+
+
+def _misfit(fit):
+    q = fit["quality"]
+    peak = float(np.max(np.abs(fit["y"][fit["mask"]]))) or 1.0
+    return bool(q["reduced_chi2"] > _MISFIT_REDUCED_CHI2 and q["rmse"] > _MISFIT_RMSE_FRACTION * peak)
+
+
+def _restart(results, sites, first, restarts, kwargs):
+    """Screen perturbed starts on a coarse powder set and refit the best in
+    full. Returns (the better of that and ``first``, number tried)."""
+    rng = np.random.default_rng(0)
+    free = [p for p in first["parameters"] if p["free"] and p["site"] is not None
+            and p["name"] in ("delta_iso", "aniso", "asym", "fwhm", "C_Q", "eta_Q")]
+    if not free:
+        return first, 0
+    labels = [s.label for s in sites]
+    coarse = dict(kwargs)
+    coarse["n_zcw"] = min(int(first["settings"]["n_zcw"]), 610 if kwargs["mas_Hz"] else 2584)
+    best, tried = None, 0
+    for k in range(restarts):
+        _fit_progress.set_stage(f"checking for a local minimum: restart {k + 1} of {restarts}")
+        dicts = [s.to_dict() for s in sites]
+        anisotropies = 0
+        for p in free:
+            d = dicts[labels.index(p["label"])]
+            name = p["name"]
+            value = _get(d, name)
+            if name == "aniso":
+                # The sign of Delta is the usual trap: restart k flips the
+                # sites given by k's bits, so 8 restarts cover 3 sites' signs.
+                value *= rng.uniform(0.6, 1.4) * (-1.0 if (k >> anisotropies) & 1 else 1.0)
+                anisotropies += 1
+            elif name in ("asym", "eta_Q"):
+                value = rng.uniform(0.05, 0.95)
+            elif name == "delta_iso":
+                width_ppm = max(_get(d, "fwhm"), 1.0) / (first["settings"]["larmor_Hz"] / 1e6)
+                value += rng.uniform(-3.0, 3.0) * width_ppm
+            elif name == "fwhm":
+                value = max(value, 1.0) * 2.0 ** rng.uniform(-1.0, 1.0)
+            else:
+                value *= rng.uniform(0.8, 1.2)
+            _set(d, name, float(np.clip(value, p["lower"], p["upper"])))
+        try:
+            fit = _fit_combined_once(results, dicts, **coarse)
+        except (RuntimeError, ValueError):
+            continue
+        tried += 1
+        if best is None or fit["quality"]["chi2"] < best["quality"]["chi2"]:
+            best = fit
+    if best is None:
+        return first, tried
+    try:
+        full = _fit_combined_once(results, best["sites"], **kwargs)
+    except (RuntimeError, ValueError):
+        return first, tried
+    if full["quality"]["chi2"] < 0.99 * first["quality"]["chi2"]:
+        full["log"] += "\nThe fit from the requested start was a local minimum; a restart is reported."
+        return full, tried
+    return first, tried
+
+
+def _fit_combined_once(results, sites, vary=None, fixed=None, bounds=None, larmor_Hz=None,
+                 mas_Hz=0.0, order="second", transitions="all", rotor_angle="magic",
+                 n_zcw=None, fit_regions=None, baseline_regions=None, fit_baseline=False,
+                 estimate_amounts=True, max_nfev=None, fit_mas=False, mas_window_Hz=500.0,
+                 mas_scan_points=41, mas_bounds_Hz=None, observe=None, powder_scheme=None):
+    """:func:`fit_combined` from exactly the given start (no restarts)."""
     sites = as_sites(sites)
     labels = [s.label for s in sites]
     if len(set(labels)) != len(labels):
@@ -521,7 +626,7 @@ def fit_combined(results, sites, vary=None, fixed=None, bounds=None, larmor_Hz=N
                   for r in table if r["free"]]
 
     ym, fm = y_raw[mask], y_fit[mask]
-    q = fit_quality(ym, fm, int(free.sum()))
+    q = fit_quality(ym, fm, int(free.sum()), noise_from=y_raw)
     tot = float(np.sum((ym - ym.mean()) ** 2))
     q["r2"] = 1 - float(np.sum((ym - fm) ** 2)) / tot if tot else float("nan")
 
@@ -598,7 +703,7 @@ def fit_combined_multistart(results, sites, starts, screen_n_zcw=None, max_start
                          "use fewer values.")
     rows, best, best_start = [], None, None
     last_limit = None
-    screen = dict(fit_kwargs)
+    screen = dict(fit_kwargs, restarts=0)   # the starts given are the scan
     if screen_n_zcw:
         screen["n_zcw"] = screen_n_zcw
     for k, combo in enumerate(combos):

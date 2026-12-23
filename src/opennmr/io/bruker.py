@@ -842,7 +842,9 @@ def _ppm_hz_axis(o1: float, sf: float, obs: float, sw: float, si: int) -> tuple[
     different axis constructions."""
     sr = (sf - obs) * 1e6
     true_centre = o1 - sr
-    x_hz = np.linspace(true_centre + sw / 2, true_centre - sw / 2, num=int(si))
+    # SW/SI apart (not SW/(SI-1)): point 0 is at +SW/2 and -SW/2 itself is
+    # not a point, as for the FFT's bins and TopSpin's OFFSET/SW_p/SI.
+    x_hz = true_centre + sw / 2 - np.arange(int(si)) * (sw / int(si))
     x_ppm = x_hz / sf
     return x_ppm, x_hz
 

@@ -1197,6 +1197,8 @@ def read_spinsolve_2d(path: str, **_ignored):
             + ("inverted" if invert else "not inverted") + ("; magnitude" if magnitude else "")
             + "."),
     }
+    # (F1, F2): a reversed grid starts one step below carrier + SW/2.
+    raw["grid_reversed"] = (bool(invert), False)
     if magnitude:
         raw["magnitude_mode"] = "magnitude"
     if notes:

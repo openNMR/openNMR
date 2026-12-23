@@ -654,7 +654,7 @@ class QuadrupolarFitPanel(QWidget):
         table.setVisible(True)
 
         y, y_fit = r["y"][mask], r["y_fit"][mask]
-        quality = notebook_fitting.fit_quality(y, y_fit, int(is_free.sum()))
+        quality = notebook_fitting.fit_quality(y, y_fit, int(is_free.sum()), noise_from=r["y"])
         total = float(np.sum((y - y.mean()) ** 2))
         r2 = 1 - float(np.sum((y - y_fit) ** 2)) / total if total else float("nan")
         warnings = list(info.get("warnings", [])) + qfit.check_quad_bound_hits(popt, pcov, is_free, info)
@@ -673,7 +673,8 @@ class QuadrupolarFitPanel(QWidget):
             np.ones(r["x"].size, dtype=bool)
         with thread_io.quiet_stdout():
             return qfit.print_quadrupolar_fit_report(r["x"][mask], r["y"][mask], r["y_fit"][mask],
-                                                     r["popt"], r["pcov"], r["is_free"], r["info"])
+                                                     r["popt"], r["pcov"], r["is_free"], r["info"],
+                                                     noise_from=r["y"])
 
     def table_tsv(self) -> str:
         t = self.results_table

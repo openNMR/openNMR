@@ -67,7 +67,7 @@ import numpy as np
 from ..core.spectrum import NMRSpectrum
 
 __all__ = [
-    "Workflow", "Step", "Param", "StepType", "WorkflowContext", "WorkflowResult", "BatchResult",
+    "Workflow", "Step", "Param", "expand_k", "StepType", "WorkflowContext", "WorkflowResult", "BatchResult",
     "WorkflowError", "StepError", "STEP_TYPES", "STEP_GROUPS", "step_type", "describe_step_types",
     "run_workflow", "run_many", "recipe_to_read_kwargs", "parse_regions", "format_regions",
     "parse_peaks", "format_peaks", "parse_numbers", "library_dir", "list_workflows", "save_workflow",
@@ -94,6 +94,23 @@ class StepError(WorkflowError):
 # Parameters and step types
 # ============================================================
 
+_K_RE = re.compile(r"^\s*(\d+(?:[.,]\d+)?|[.,]\d+)\s*[kK]\s*$")
+
+
+def expand_k(text) -> int | None:
+    """``"2k"`` -> 2048, ``"16k"`` -> 16384: the power of two nearest ``number x 1000`` on a
+    logarithmic scale (``3k`` gives 4096), as in the Process tab's whole-number boxes. ``None`` if
+    ``text`` is not a number followed by ``k``."""
+    match = _K_RE.match(str(text))
+    if not match:
+        return None
+    thousands = float(match.group(1).replace(",", "."))
+    if thousands <= 0:
+        return None
+    import math
+    return 1 << max(0, int(round(math.log2(thousands * 1000.0))))
+
+
 @dataclass
 class Param:
     """One editable setting of a step. ``kind`` is what a form needs to know:
@@ -119,7 +136,8 @@ class Param:
                 if not np.isfinite(out):
                     raise ValueError("not a finite number")
             elif self.kind == "int":
-                out = int(round(float(value)))
+                shorthand = expand_k(value) if isinstance(value, str) else None
+                out = shorthand if shorthand is not None else int(round(float(value)))
             elif self.kind == "bool":
                 if isinstance(value, str):
                     out = value.strip().lower() in ("1", "true", "yes", "on")
@@ -473,6 +491,11 @@ class Workflow:
                     for s in self.steps[:n - 1]):
                 out.append(f"Step {n} (Fit curve) needs 'Integrate series' or 'Fit peaks in series' "
                            "before it.")
+            elif kind == "autophase" and any(
+                    t.enabled and t.kind in ("line_broadening", "window", "zero_fill", "truncate", "align_echo")
+                    for t in self.steps[n:]):
+                out.append(f"Step {n} (Autophase) is found on the spectrum as processed so far, but a later "
+                           "step changes the FID again. Put Autophase after the other processing steps.")
             elif kind == "fit_across" and not any(
                     s.enabled and s.kind in ("integrate", "fit_peaks", "fit_combined")
                     for s in self.steps[:n - 1]):
@@ -568,16 +591,13 @@ _BASELINE_KEYS = ("baseline_correct", "baseline_method", "baseline_degree", "bas
                   "baseline_manual_regions")
 
 #: Every setting a workflow's processing steps read or write.
-RECIPE_KEYS = tuple(_RECIPE_TO_READER) + _WINDOW_KEYS + _BASELINE_KEYS + ("live_zero_fill_choice",)
+RECIPE_KEYS = (tuple(_RECIPE_TO_READER) + _WINDOW_KEYS + _BASELINE_KEYS
+                + ("live_zero_fill_choice", "drift_correction"))
 
 #: State a rebuild from the raw FID would lose and workflows do not re-create.
 _NOT_REPRODUCED = {
-    "drift_correction": "a field-drift correction",
-    "slice_phase0": "per-slice phasing",
-    "slice_phase1": "per-slice phasing",
     "phase0_f1": "an indirect-dimension phase",
     "phase1_f1": "an indirect-dimension phase",
-    "recorded_phase_user_set": "a zeroed recorded phase",
 }
 
 #: Methods of baseline correction a workflow can apply.
@@ -691,6 +711,8 @@ class WorkflowContext:
         self.changed: set[str] = set()       # recipe keys a step has set
         self.slice_spec: dict | None = None  # {"index": n, "axis": "f1"}
         self.post_ops: list = []             # (description, f(spectrum) -> spectrum), after the baseline
+        self.source_replaced = False         # a step (CPMG) continued with a different spectrum
+        self.slice_phases: dict | None = _slice_phase_table(spectrum)   # per-slice phase, re-applied on a rebuild
         self.tables: dict[str, list] = {}
         self.fits: dict[str, Any] = {}
         self.values: dict[str, Any] = {}
@@ -728,6 +750,8 @@ class WorkflowContext:
         """Continue with a different spectrum made from this one (a CPMG co-addition): the
         recipe and slice start again from what that spectrum carries."""
         self.original = spectrum
+        self.source_replaced = True
+        self.slice_phases = _slice_phase_table(spectrum)
         self.recipe = base_recipe(spectrum)
         self.changed = set()
         self.slice_spec = None
@@ -828,6 +852,7 @@ def _reread(ctx: WorkflowContext) -> NMRSpectrum:
                         f"({exc}).") from None
     spec.metadata = dataclasses.replace(spec.metadata, nucleus=meta.nucleus,
                                         nucleus_indirect=meta.nucleus_indirect, mass=meta.mass)
+    _restore_recorded_phase(spec, raw)
     # Referencing the user set is re-applied on top of the fresh axis, as the GUI does.
     sr = raw.get("sr_shift_hz")
     if sr is not None:
@@ -840,6 +865,64 @@ def _reread(ctx: WorkflowContext) -> NMRSpectrum:
             if axis.ppm is not None and spec.metadata.sfo1:
                 axis.ppm = axis.ppm + offset / spec.metadata.sfo1
         spec.metadata.raw["sr_shift_hz"] = float(sr)
+    return spec
+
+
+def _restore_recorded_phase(spec: NMRSpectrum, raw: dict) -> None:
+    """Give a rebuilt spectrum the recorded phase the open one has.
+
+    The reader applies TopSpin's own PHC0/PHC1 from the file. If the user changed that on purpose
+    (Process > Phase > Zero Phase 0/1, Reset) the open spectrum carries their values instead, so the
+    difference is applied here. Phases add, so applying (wanted - file's) after the reader's own
+    leaves exactly the wanted phase, and the user's own phase (``phase0``/``phase1``), which the
+    reader applied on top, is unaffected.
+    """
+    if not raw.get("recorded_phase_user_set") or spec.metadata.vendor != "bruker":
+        return
+    if (spec.metadata.raw or {}).get("recorded_phase_dropped"):
+        return          # echo alignment: the reader derived its own phase instead of TopSpin's
+    from ..io import bruker as _bruker
+    wanted = _bruker.recorded_phase(raw)
+    have = _bruker.recorded_phase(spec.metadata.raw or {})
+    delta = (wanted[0] - have[0], wanted[1] - have[1])
+    if delta[0] or delta[1]:
+        if spec.data_imag is None:
+            raise StepError("The recorded phase you changed cannot be re-applied: the spectrum has no "
+                            "imaginary part.")
+        complex_data = spec.data + 1j * spec.data_imag
+        complex_data = _bruker.apply_recorded_phase(complex_data, delta[0], delta[1], axis=-1)
+        spec.data, spec.data_imag = np.real(complex_data), np.imag(complex_data)
+    spec.metadata.raw["recorded_phase0"], spec.metadata.raw["recorded_phase1"] = wanted
+    spec.metadata.raw["recorded_phase_user_set"] = True
+
+
+def _slice_phase_table(spectrum: NMRSpectrum) -> dict | None:
+    """The per-slice phases (degrees) a pseudo-2D carries, ``{"slice_phase0": [...], "slice_phase1": [...]}``,
+    or None if no slice has one."""
+    raw = spectrum.metadata.raw or {}
+    table = {k: [float(v or 0.0) for v in (raw.get(k) or ())] for k in ("slice_phase0", "slice_phase1")}
+    return table if any(any(v) for v in table.values()) else None
+
+
+def _apply_slice_phases(spec: NMRSpectrum, table: dict | None) -> NMRSpectrum:
+    """Phase each row of a rebuilt pseudo-2D by its own recorded phase, as the Process tab does
+    after the shared phase (same pivot: the centre of the axis)."""
+    if not table or spec.ndim != 2:
+        return spec
+    if spec.data_imag is None:
+        raise StepError("Per-slice phasing cannot be re-applied: the spectrum has no imaginary part.")
+    from ..processing import ft
+    ppm = spec.axes[-1].ppm
+    spec = _clone(spec)
+    p0, p1 = table.get("slice_phase0") or [], table.get("slice_phase1") or []
+    for r in range(spec.data.shape[0]):
+        a = p0[r] if r < len(p0) else 0.0
+        b = p1[r] if r < len(p1) else 0.0
+        if a or b:
+            row = ft.apply_phase(spec.data[r] + 1j * spec.data_imag[r], ppm, a, b, pivot_frac=0.5)
+            spec.data[r], spec.data_imag[r] = np.real(row), np.imag(row)
+    spec.metadata.raw["slice_phase0"] = list(p0)
+    spec.metadata.raw["slice_phase1"] = list(p1)
     return spec
 
 
@@ -894,7 +977,10 @@ def _materialise(ctx: WorkflowContext) -> NMRSpectrum:
         if ctx.slice_spec is not None:
             spec = _extract(spec, ctx.slice_spec, ctx.label)
     else:
-        spec = _reread(ctx) if _needs_rebuild(ctx) else _clone(ctx.original)
+        rebuilt = _needs_rebuild(ctx)
+        spec = _reread(ctx) if rebuilt else _clone(ctx.original)
+        if rebuilt:
+            spec = _apply_slice_phases(spec, ctx.slice_phases)
         if ctx.slice_spec is not None:
             spec = _extract(spec, ctx.slice_spec, ctx.label)
         wants_baseline = bool(ctx.recipe.get("baseline_correct"))
@@ -984,6 +1070,98 @@ def _step_phase(ctx, p):
     ctx.set_recipe(phase0=float(p["phase0"]), phase1=float(p["phase1"]))
     ctx.note(f"Phase: zero order {p['phase0']:g}°, first order {p['phase1']:g}° "
              "(on top of the recorded phase).")
+
+
+_SCORE_CHOICES = (("magnitude", "Magnitude (default)"), ("negarea", "Negative area"),
+                  ("entropy", "Entropy"), ("acme", "ACME"))
+
+
+@step_type("autophase", "Autophase", "Processing",
+           "Find the phase automatically (Process > Phase > Autophase) and apply it. For a pseudo-2D series: "
+           "one shared phase from the strongest slice, or each slice on its own. Put it after the other "
+           "processing steps, since it is found on the spectrum as processed so far.",
+           [_p("mode", "Phase", "choice", "zero",
+               choices=(("zero", "Zero-order only"), ("joint", "Zero- and first-order"))),
+            _p("score", "Scored by", "choice", "magnitude", choices=_SCORE_CHOICES,
+               help="The criterion the phase is judged by."),
+            _p("region", "Judge on these regions (ppm)", "regions", "",
+               help="Empty: the whole spectrum. The phase is still applied everywhere."),
+            _p("series", "Pseudo-2D series", "choice", "shared",
+               choices=(("shared", "One phase for every slice (from the strongest)"),
+                        ("each", "Each slice on its own"))),
+            _p("keep_sign", "Keep the sign of each slice (inversion recovery)", "bool", False,
+               help="Only for 'Each slice on its own': negative slices stay negative.")],
+           describe=lambda p: "Autophase: " + ("zero- and first-order" if p["mode"] == "joint" else "zero-order")
+           + f", {p['score']} score" + (f", on {format_regions(p['region'])} ppm" if p["region"] else "")
+           + (", each slice on its own" if p["series"] == "each" else ""))
+def _step_autophase(ctx, p):
+    from ..processing import ft
+    from .slice_phase import autophase_slices
+    region = parse_regions(p["region"]) or None
+    scoring = {"penalty": p["score"], **({"region": region} if region else {})}
+    joint = p["mode"] == "joint"
+    if p["series"] == "each":
+        # per-slice phases are measured against the series as it stands, with none of its own yet
+        ctx.slice_phases = None
+        ctx.changed.add("phase0")
+        ctx.set_recipe()
+        series = ctx.current()
+        if series.ndim == 2 and series.metadata.pseudo_2d:
+            work = _clone(series)
+            work.metadata.raw.pop("slice_phase0", None)
+            work.metadata.raw.pop("slice_phase1", None)
+            try:
+                found = autophase_slices(work, joint=joint, window=90.0 if p["keep_sign"] else None, **scoring)
+            except ValueError as exc:
+                raise StepError(str(exc)) from None
+            ctx.slice_phases = _slice_phase_table(work)
+            ctx.changed.add("phase0")
+            ctx._stale = True
+            weak = sum(found["inherited"])
+            ctx.note(f"Autophased {len(found['phase0'])} slices, each on its own"
+                     + (", keeping each slice's sign" if p["keep_sign"] else "")
+                     + f" (phase set from slice {found['reference'] + 1}"
+                     + (f"; {weak} too noisy to phase alone took their neighbours' phase" if weak else "") + ").")
+            return
+    # one phase for the spectrum (or for every slice): found from zero phase, as the Phase panel does
+    ctx.slice_phases = None
+    ctx.set_recipe(phase0=0.0, phase1=0.0)
+    spec = ctx.current()
+    if spec.data_imag is None:
+        raise StepError("Autophase needs the imaginary part of the spectrum, which this one does not have.")
+    ppm = spec.axes[-1].ppm
+    if ppm is None:
+        raise StepError("Autophase needs a chemical-shift (ppm) axis.")
+    data = spec.complex_data
+    if data.ndim == 2:
+        if not spec.metadata.pseudo_2d:
+            raise StepError("Autophase here is for 1D spectra and pseudo-2D series, not a 2D spectrum.")
+        row = int(np.argmax(np.sum(np.abs(data), axis=1)))
+        data, where = data[row], f" (found on slice {row + 1}, the strongest)"
+    else:
+        where = ""
+    if joint:
+        phase0, phase1 = ft.autophase01(data, ppm, pivot_frac=0.5, **scoring)
+    else:
+        phase0, phase1 = ft.apc0(data, ppm, **scoring), 0.0
+    ctx.set_recipe(phase0=float(phase0), phase1=float(phase1))
+    ctx.values["autophase"] = {"phase0": float(phase0), "phase1": float(phase1)}
+    ctx.note(f"Autophase: phase 0 = {phase0:.2f}°, phase 1 = {phase1:.2f}°{where}.")
+
+
+@step_type("align_echo", "Align echo", "Processing",
+           "Roll a full echo so its top sits at t = 0 before windowing (Process > Align Echo), with the "
+           "echo position nudge. The reader then derives the phase itself instead of using TopSpin's, so "
+           "follow it with Autophase if the spectrum is not absorptive.",
+           [_p("enabled", "Align the echo", "bool", True, help="Untick to switch alignment off."),
+            _p("offset", "Echo position", "float", 0.0, unit="pts", minimum=-10000.0, maximum=10000.0,
+               help="Points added to the automatically found echo top; fractions are interpolated.")],
+           describe=lambda p: ("Align the echo" + (f" (position {p['offset']:+g} pts)" if p["offset"] else ""))
+           if p["enabled"] else "Do not align the echo")
+def _step_align_echo(ctx, p):
+    ctx.set_recipe(live_align_echo=bool(p["enabled"]), live_echo_offset=float(p["offset"]))
+    ctx.note(("Echo aligned to t = 0" + (f", position {p['offset']:+g} pts" if p["offset"] else "")
+              + " (applied to the FID).") if p["enabled"] else "Echo alignment off.")
 
 
 @step_type("baseline", "Baseline correction", "Processing",
@@ -1294,6 +1472,9 @@ _PEAK_PARAMS = [
     _p("fit_regions", "Fit regions (ppm)", "regions", "", help="Empty: the whole spectrum."),
     _p("baseline_regions", "Baseline regions (ppm)", "regions", ""),
     _p("positive_only", "Keep peak amplitudes positive", "bool", True),
+    _p("baseline", "Baseline under the peaks", "choice", "fit",
+       choices=(("fit", "Fitted with the peaks"), ("fixed", "Fixed at the estimate"), ("none", "None")),
+       help="The straight line under the peaks. 'Fitted' includes its uncertainty in every error."),
 ]
 
 
@@ -1307,7 +1488,8 @@ def _fit_peaks_on(spec_row_trace, peak_defs, p, noise_region=None, sn_threshold=
             baseline_regions=parse_regions(p["baseline_regions"]) or None, normalise=False,
             show_components=True, positive_intensity=bool(p["positive_only"]),
             allow_negative_intensity=not bool(p["positive_only"]),
-            noise_region=noise_region, sn_threshold=sn_threshold, show_report=False, show_warnings=False)
+            noise_region=noise_region, sn_threshold=sn_threshold, show_report=False, show_warnings=False,
+            baseline=p.get("baseline", "fit"))
     except StepError:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -1670,6 +1852,9 @@ class WorkflowResult:
     failed_step: int | None = None
     error_detail: str = ""
     seconds: float = 0.0
+    #: True if the steps changed the spectrum itself (processing, a slice, VOCS ...), so
+    #: :attr:`spectrum` differs from the one passed in; False for analysis-only workflows.
+    processed: bool = False
 
     @property
     def ok(self) -> bool:
@@ -1820,6 +2005,7 @@ def run_workflow(workflow: Workflow, spectrum: NMRSpectrum, *, label: str | None
         result.spectrum = ctx._spectrum
     result.tables, result.fits = ctx.tables, ctx.fits
     result.recipe = dict(ctx.recipe)
+    result.processed = bool(ctx.changed or ctx.slice_spec or ctx.post_ops or ctx.source_replaced)
     result.recipe_changes = {k: copy.deepcopy(ctx.recipe.get(k)) for k in ctx.changed}
     result.log, result.warnings = ctx.log, ctx.warnings
     result.seconds = time.time() - started

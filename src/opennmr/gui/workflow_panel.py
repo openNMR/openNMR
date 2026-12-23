@@ -20,13 +20,13 @@ import io
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-    QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressDialog,
-    QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..notebook import workflows as wf
+from .widgets.typed_spinbox import TypedDoubleSpinBox, TypedSpinBox
 
 _BIG = 1.0e12
 
@@ -46,22 +46,33 @@ def _param_widget(param, value):
         w.setCurrentIndex(max(i, 0))
         return w, w.currentData
     if kind == "int":
-        w = QSpinBox()
+        # The Process tab's own box: typed freely, and 2k / 16k mean 2048 / 16384.
+        w = TypedSpinBox()
         w.setRange(int(param.minimum if param.minimum is not None else -_BIG / 1e3),
                    int(param.maximum if param.maximum is not None else _BIG / 1e3))
+        w.setKeyboardTracking(False)
         w.setValue(int(value or 0))
         if param.unit:
             w.setSuffix(" " + param.unit)
-        return w, w.value
+
+        def get_int(w=w):
+            w.interpretText()            # what was typed but not yet confirmed
+            return w.value()
+        return w, get_int
     if kind == "float":
-        w = QDoubleSpinBox()
+        w = TypedDoubleSpinBox()
         w.setDecimals(6)
         w.setRange(param.minimum if param.minimum is not None else -_BIG,
                    param.maximum if param.maximum is not None else _BIG)
+        w.setKeyboardTracking(False)
         w.setValue(float(value or 0.0))
         if param.unit:
             w.setSuffix(" " + param.unit)
-        return w, w.value
+
+        def get_float(w=w):
+            w.interpretText()
+            return w.value()
+        return w, get_float
     if kind in ("peaks", "json"):
         w = QPlainTextEdit()
         text = value if isinstance(value, str) else wf.json.dumps(value, indent=1)
@@ -161,6 +172,7 @@ class StepDialog(QDialog):
         while self.form.rowCount():
             self.form.removeRow(0)
         self._getters = {}
+        self.widgets = {}                  # setting name -> its editor
         if self._initial is not None and self._initial.kind == kind:
             values = dict(self._initial.params)
         else:
@@ -181,6 +193,7 @@ class StepDialog(QDialog):
                 hint.setStyleSheet("color: gray; font-size: 90%;")
                 self.form.addRow("", hint)
             self._getters[param.name] = getter
+            self.widgets[param.name] = widget
 
     def _accept(self) -> None:
         if self._kind is None:
@@ -189,8 +202,6 @@ class StepDialog(QDialog):
             step = wf.Step(self._kind, {name: get() for name, get in self._getters.items()},
                            enabled=self._initial.enabled if self._initial is not None else True)
             step.describe()
-            for problem in wf.Workflow("", [step]).problems():
-                pass
         except wf.WorkflowError as exc:
             QMessageBox.warning(self, "Step", str(exc))
             return
@@ -290,6 +301,14 @@ class WorkflowPanel(QWidget):
             target_row.addWidget(b)
         target_row.addStretch(1)
         v.addLayout(target_row)
+        self.add_processed_check = QCheckBox("Add the processed spectra to Open experiments")
+        self.add_processed_check.setChecked(True)
+        self.add_processed_check.setToolTip(
+            "As if you had pressed the processing buttons on each experiment: every spectrum the "
+            "workflow changed (line broadening, a slice, VOCS ...) is added to Open experiments as "
+            "'<experiment> (<workflow>)', with the steps written into its history. The originals "
+            "are left as they are. Workflows that only fit or integrate add nothing.")
+        v.addWidget(self.add_processed_check)
         self.run_button = QPushButton("Run workflow")
         v.addWidget(self.run_button)
 
@@ -548,11 +567,25 @@ class WorkflowPanel(QWidget):
         finally:
             QApplication.restoreOverrideCursor()
             progress.close()
-        self._fill_results()
+        added = self._add_processed() if self.add_processed_check.isChecked() else 0
+        self._fill_results(added)
+
+    def _add_processed(self) -> int:
+        """Each successfully processed spectrum into Open experiments, the way VOCS does it."""
+        if not self.batch:
+            return 0
+        steps = "; ".join(s.describe() for s in self.workflow.steps if s.enabled and not s.type.batch)
+        added = 0
+        for res in self.batch.results:
+            if res.ok and res.processed and res.spectrum is not None:
+                self._add_result(res.spectrum, f"{res.label} ({self.workflow.name})",
+                                 f"Made by the workflow '{self.workflow.name}': {steps}.")
+                added += 1
+        return added
 
     # ---- results --------------------------------------------------------------
 
-    def _fill_results(self) -> None:
+    def _fill_results(self, added: int = 0) -> None:
         self.result_combo.blockSignals(True)
         self.result_combo.clear()
         if self.batch is not None:
@@ -562,6 +595,8 @@ class WorkflowPanel(QWidget):
         self.add_spectra_button.setVisible(bool(self.batch and self.batch.spectra))
         self._show_result()
         self.log_view.setPlainText(self.batch.log_text() if self.batch else "")
+        if added:
+            self.log_view.appendPlainText(f"\n{added} processed spectrum(s) added to Open experiments.")
         if self.batch and self.batch.failed:
             QMessageBox.warning(self, "Workflow",
                                 f"{len(self.batch.failed)} of {len(self.batch.results)} spectra stopped early; "

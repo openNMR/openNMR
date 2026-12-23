@@ -376,6 +376,11 @@ KEY_INFO: dict[str, tuple[str, object]] = {
     "analysis_state.auto_region_mode": ("Automatic-region threshold in", lambda v: {
         "noise": "× noise σ", "fraction": "% of maximum"}.get(v, str(v))),
     "analysis_state.fit_within_regions": ("Fit within regions", _onoff),
+    "analysis_state.peak_baseline": ("Baseline under the peaks", lambda v: {
+        "fit": "fitted with the peaks", "fixed": "fixed at the estimate",
+        "none": "none"}.get(v, str(v))),
+    "analysis_state.peak_allow_negative": ("Negative peak intensities", _onoff),
+    "analysis_state.region_digits": ("Figures for region limits of 100 and above", None),
     "analysis_state.amplitude_bound_regions": ("Bound amplitudes to regions", _onoff),
     "analysis_state.fit_type": ("Curve-fit type", None),
     "analysis_state.model": ("Curve-fit model", None),

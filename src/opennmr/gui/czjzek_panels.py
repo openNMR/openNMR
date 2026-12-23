@@ -563,7 +563,7 @@ class CzjzekFitPanel(QuadrupolarFitPanel):
         mask = (notebook_fitting.build_region_mask(r["x"], r["regions"]) if r["regions"]
                 else np.ones(r["x"].size, dtype=bool))
         y, y_fit = r["y"][mask], r["y_fit"][mask]
-        quality = notebook_fitting.fit_quality(y, y_fit, int(np.sum(r["is_free"])))
+        quality = notebook_fitting.fit_quality(y, y_fit, int(np.sum(r["is_free"])), noise_from=r["y"])
         total = float(np.sum((y - y.mean()) ** 2))
         r2 = 1 - float(np.sum((y - y_fit) ** 2)) / total if total else float("nan")
         lines = [info["log"].replace("Czjzek fit: ", "Czjzek fit — "),

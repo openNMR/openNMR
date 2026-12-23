@@ -2292,7 +2292,7 @@ class JCouplingFitPanel(QWidget):
 
         mask = r["mask"]
         y, y_fit = r["y"][mask], r["y_fit"][mask]
-        quality = notebook_fitting.fit_quality(y, y_fit, int(is_free.sum()))
+        quality = notebook_fitting.fit_quality(y, y_fit, int(is_free.sum()), noise_from=r["y"])
         total = float(np.sum((y - y.mean()) ** 2))
         r2 = 1.0 - float(np.sum((y - y_fit) ** 2)) / total if total else float("nan")
         window = ("whole spectrum" if not r["regions"] else
@@ -2458,7 +2458,7 @@ class JCouplingFitPanel(QWidget):
         t.setVisible(True)
 
         y, y_fit = r["y"][mask], r["y_fit"][mask]
-        quality = notebook_fitting.fit_quality(y, y_fit, int(is_free.sum()))
+        quality = notebook_fitting.fit_quality(y, y_fit, int(is_free.sum()), noise_from=r["y"])
         total = float(np.sum((y - y.mean()) ** 2))
         r2 = 1.0 - float(np.sum((y - y_fit) ** 2)) / total if total else float("nan")
         window = ("whole spectrum" if not r["regions"] else
@@ -2485,7 +2485,7 @@ class JCouplingFitPanel(QWidget):
             with thread_io.quiet_stdout() as buffer:
                 jfit.print_jcoupling_fit_report(
                     r["x"][r["mask"]], r["y"][r["mask"]], r["popt"], r["pcov"], r["is_free"],
-                    r["info"], chemist_notation=True)
+                    r["info"], chemist_notation=True, noise_from=r["y"])
         except Exception:  # noqa: BLE001 -- the table is still there
             pass
         return self.results_label.text() + "\n\n" + buffer.getvalue().strip()

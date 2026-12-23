@@ -995,7 +995,7 @@ def check_csa_bound_hits(popt, pcov, is_free, lower, upper, labels):
 
 
 def print_csa_fit_report(x, y, y_fit, popt, pcov, is_free, labels, convention="Haeberlen",
-                          warnings=None, save_txt=False, txt_filename="csa_fit_report.txt"):
+                          warnings=None, save_txt=False, txt_filename="csa_fit_report.txt", noise_from=None):
     """
     Print (and optionally save) a human-readable report of the fitted
     CSA parameters (all sites), uncertainties, and fit-quality
@@ -1011,7 +1011,7 @@ def print_csa_fit_report(x, y, y_fit, popt, pcov, is_free, labels, convention="H
     """
     errors = np.sqrt(np.diag(pcov))
     n_params = len(popt)
-    metrics = fit_quality(y, y_fit, n_params)
+    metrics = fit_quality(y, y_fit, n_params, noise_from=noise_from)
 
     span_or_delta_label = "Delta" if convention == "Haeberlen" else "span"
     skew_or_eta_label = "eta" if convention == "Haeberlen" else "skew"
@@ -1369,7 +1369,8 @@ def NMRCSAFitWorkflow(datapath, p0, procno=1, convention="Haeberlen", static=Tru
     if show_report:
         print_csa_fit_report(x_fit, y_fit_data, y_model, popt, pcov, is_free, labels,
                               convention=convention, warnings=warnings,
-                              save_txt=save_report, txt_filename=report_filename)
+                              save_txt=save_report, txt_filename=report_filename,
+                              noise_from=results["real_spectrum"])
 
     if save_csv:
         import csv

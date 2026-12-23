@@ -826,7 +826,7 @@ def jcoupling_chemist_notation(observed_nuclide, topology, J_values, sort_descen
 
 def print_jcoupling_fit_report(x, y, popt, pcov, is_free, fit_info, warnings=None,
                                 save_txt=False, txt_filename="jcoupling_fit_report.txt",
-                                chemist_notation=False):
+                                chemist_notation=False, noise_from=None):
     """Print (and optionally save) a human-readable report of fitted
     parameters, uncertainties, per-site integrals, and fit-quality
     metrics.
@@ -850,7 +850,7 @@ def print_jcoupling_fit_report(x, y, popt, pcov, is_free, fit_info, warnings=Non
     errors = np.sqrt(np.maximum(np.diag(pcov), 0.0))
 
     y_fit, components = evaluate_jcoupling_fit(x, popt, fit_info, return_components=True)
-    metrics = fit_quality(y, y_fit, len(popt))
+    metrics = fit_quality(y, y_fit, len(popt), noise_from=noise_from)
 
     order = np.argsort(x)
     x_sorted = x[order]
@@ -1135,7 +1135,8 @@ def NMRJCouplingFitWorkflow(datapath, p0, procno=1, larmor_Hz=None,
     if show_report:
         print_jcoupling_fit_report(x_fit, y_fit_data, popt, pcov, is_free, fit_info,
                                     save_txt=save_report, txt_filename=report_filename,
-                                    chemist_notation=chemist_notation)
+                                    chemist_notation=chemist_notation,
+                                    noise_from=results["real_spectrum"])
 
     if save_csv:
         import csv

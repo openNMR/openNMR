@@ -242,7 +242,7 @@ def NMR2dimport(datapath, procno=1, f1l=0, f1r=0, f2l=0, f2r=0, homonuclear=Fals
     true_centre = O1 - SR
     xmin = true_centre - SW / 2
     xmax = true_centre + SW / 2
-    xAxHz = np.linspace(xmax, xmin, num=int(SI))
+    xAxHz = xmax - np.arange(int(SI)) * (SW / int(SI))
     xAxppm = xAxHz / SF
 
     # ----- F1 (indirect) axis -----
@@ -258,7 +258,7 @@ def NMR2dimport(datapath, procno=1, f1l=0, f1r=0, f2l=0, f2r=0, homonuclear=Fals
     ymin = true_centre_2 - SW_2 / 2
     ymax = true_centre_2 + SW_2 / 2
 
-    yAxHz = np.linspace(ymax, ymin, num=int(SI_2))
+    yAxHz = ymax - np.arange(int(SI_2)) * (SW_2 / int(SI_2))
     yAxppm = yAxHz / SF_2
 
     # ----- experiment type -----

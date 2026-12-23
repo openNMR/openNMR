@@ -700,13 +700,40 @@ def _is_dict(obj) -> bool:
     return isinstance(obj, dict)
 
 
-def _midpoint(hz: np.ndarray) -> float:
-    return 0.5 * (float(hz[0]) + float(hz[-1]))
+def _carrier(hz: np.ndarray, sw: float) -> float:
+    """The carrier of a descending frequency axis: it starts at +SW/2 and
+    steps SW/n, so the carrier is SW/2 below the first point (half a point
+    below the middle of the end points)."""
+    return float(hz[0]) - 0.5 * float(sw)
+
+
+def _previous_shear(record, view: dict) -> dict:
+    """``view`` with the widths and carriers an earlier shear recorded. Its
+    output axes may be reversed, so they cannot be read off the end points.
+    Carriers are kept relative to the first point (re-referencing moves both);
+    a record for another data size (cropped since) is ignored."""
+    f1 = f2 = None
+    # A reversed grid (Spinsolve's F1; an axis an earlier shear flipped)
+    # starts one step below carrier + SW/2, and so do its data.
+    reversed_grid = view["raw"].get("grid_reversed") or (
+        (record or {}).get("grid_reversed")) or (False, False)
+    view["grid_reversed"] = (bool(reversed_grid[0]), bool(reversed_grid[1]))
+    if record and tuple(record.get("shape") or ()) == view["data"].shape:
+        view["sw1"], view["sw2"] = record["sw_after"]
+        view["sw_src"] = ("the previous shear", "the previous shear")
+        f1, f2 = record["carrier_from_first_Hz"]
+    step1 = view["sw1"] / view["data"].shape[0] if view["grid_reversed"][0] else 0.0
+    step2 = view["sw2"] / view["data"].shape[1] if view["grid_reversed"][1] else 0.0
+    view["c1"] = (_carrier(view["y_hz"], view["sw1"]) + step1 if f1 is None
+                  else float(view["y_hz"][0]) + f1)
+    view["c2"] = (_carrier(view["x_hz"], view["sw2"]) + step2 if f2 is None
+                  else float(view["x_hz"][0]) + f2)
+    return view
 
 
 def _sw_from(raw: dict, dim: str, span: float, n: int) -> tuple[float, str]:
     """Spectral width (Hz) of one dimension: the recorded value when the
-    reader kept one, else the axis span (openNMR's axes span exactly SW).
+    reader kept one, else the axis span (SW = span * n / (n - 1): the axes step SW/n).
     A recorded value disagreeing with the axis by more than a few
     points' worth falls back to the axis, which is what the data were
     built on."""
@@ -757,13 +784,14 @@ def _view(obj) -> dict:
                              "Re-import with the limits left at 0.")
         sf2, sf1 = float(obj["SF1"]), float(obj.get("SF2") or obj["SF1"])
         raw = {}
-        sw2 = float(obj.get("SW1") or abs(x_hz[0] - x_hz[-1]))
-        sw1 = float(obj.get("SW2") or abs(y_hz[0] - y_hz[-1]))
-        return dict(data=data, imag=None, partner=None, x_hz=x_hz, y_hz=y_hz,
+        sw2 = float(obj.get("SW1") or abs(x_hz[0] - x_hz[-1]) * len(x_hz) / (len(x_hz) - 1))
+        sw1 = float(obj.get("SW2") or abs(y_hz[0] - y_hz[-1]) * len(y_hz) / (len(y_hz) - 1))
+        view = dict(data=data, imag=None, partner=None, x_hz=x_hz, y_hz=y_hz,
                     x_ppm=np.asarray(obj["x_ppm"], float), y_ppm=np.asarray(obj["y_ppm"], float),
                     sf1=sf1, sf2=sf2, sw1=sw1, sw2=sw2, sw_src=("SW2", "SW1"), raw=raw,
                     homonuclear=bool(obj.get("homonuclear")) or obj.get("NUC1") == obj.get("NUC2"),
                     nucleus=obj.get("NUC1"), vendor="bruker")
+        return _previous_shear(obj.get("shear"), view)
     spec = obj
     if spec.ndim != 2:
         raise ValueError("Shearing needs a 2D spectrum.")
@@ -779,17 +807,18 @@ def _view(obj) -> dict:
     y_hz = np.asarray(ax1.hz, float) if ax1.hz is not None else y_ppm * sf1
     x_hz = np.asarray(ax2.hz, float) if ax2.hz is not None else x_ppm * sf2
     n1, n2 = spec.data.shape
-    sw2, src2 = _sw_from(raw, "f2", abs(x_hz[0] - x_hz[-1]), n2)
-    sw1, src1 = _sw_from(raw, "f1", abs(y_hz[0] - y_hz[-1]), n1)
+    sw2, src2 = _sw_from(raw, "f2", abs(x_hz[0] - x_hz[-1]) * n2 / (n2 - 1), n2)
+    sw1, src1 = _sw_from(raw, "f1", abs(y_hz[0] - y_hz[-1]) * n1 / (n1 - 1), n1)
     from .two_d import canonical_nucleus
     nuc, nuc_i = canonical_nucleus(meta.nucleus), canonical_nucleus(meta.nucleus_indirect)
     homonuclear = bool(meta.homonuclear) or nuc_i is None or nuc_i == nuc
-    return dict(data=np.asarray(spec.data, float),
+    view = dict(data=np.asarray(spec.data, float),
                 imag=None if spec.data_imag is None else np.asarray(spec.data_imag, float),
                 partner=_imag_partner_axis(raw, meta.vendor), x_hz=x_hz, y_hz=y_hz,
                 x_ppm=x_ppm, y_ppm=y_ppm, sf1=sf1, sf2=sf2, sw1=sw1, sw2=sw2,
                 sw_src=(src1, src2), raw=raw, homonuclear=homonuclear, nucleus=nuc,
                 vendor=meta.vendor)
+    return _previous_shear(raw.get("shear"), view)
 
 
 def _bin_offsets(n: int, sw: float) -> np.ndarray:
@@ -974,8 +1003,8 @@ def shear_2d(spectrum, plan: ShearPlan, *, t1_0: float = 0.0, t2_0: float = 0.0,
     n1, n2 = view["data"].shape
     warn_list: list[str] = []
     routes: dict = {}
-    nu1 = _bin_offsets(n1, view["sw1"])
-    nu2 = _bin_offsets(n2, view["sw2"])
+    nu1 = _bin_offsets(n1, view["sw1"]) - (view["sw1"] / n1 if view["grid_reversed"][0] else 0.0)
+    nu2 = _bin_offsets(n2, view["sw2"]) - (view["sw2"] / n2 if view["grid_reversed"][1] else 0.0)
 
     if view["raw"].get("align_echo") and plan.kappa_t2:
         warn_list.append(
@@ -1000,12 +1029,12 @@ def shear_2d(spectrum, plan: ShearPlan, *, t1_0: float = 0.0, t2_0: float = 0.0,
     # --- relabel (scaling) ---------------------------------------------
     c1_after, c2_after = plan.cs_after
     s1, s2 = plan.scale_f1, plan.scale_f2
-    c_ref2 = _midpoint(view["x_hz"])                  # F2 carrier, in the displayed Hz frame
+    c_ref2 = view["c2"]                               # F2 carrier, in the displayed Hz frame
     if view["homonuclear"]:
         c_ref1, sf_ref1 = c_ref2, view["sf2"]
     else:
-        c_ref1, sf_ref1 = _midpoint(view["y_hz"]), view["sf1"]
-    rel1 = view["y_hz"] - _midpoint(view["y_hz"])
+        c_ref1, sf_ref1 = view["c1"], view["sf1"]
+    rel1 = view["y_hz"] - view["c1"]
     rel2 = view["x_hz"] - c_ref2
     y_hz = rel1 / s1 + (c1_after / s1) * c_ref1
     x_hz = rel2 / s2 + (c2_after / s2) * c_ref2
@@ -1045,6 +1074,11 @@ def shear_2d(spectrum, plan: ShearPlan, *, t1_0: float = 0.0, t2_0: float = 0.0,
         "plan": plan.as_dict(), "t1_0": t1_0, "t2_0": t2_0, "routes": routes,
         "warnings": warn_list, "sw_before": (view["sw1"], view["sw2"]),
         "sw_after": (sw1_new, sw2_new), "source": source_label, "log": "\n".join(log_lines),
+        # The new carriers, for a later shear (see _previous_shear).
+        "shape": data.shape,
+        "grid_reversed": (view["grid_reversed"][0] != (s1 < 0), view["grid_reversed"][1] != (s2 < 0)),
+        "carrier_from_first_Hz": (float((c1_after / s1) * c_ref1 - y_hz[0]),
+                                  float((c2_after / s2) * c_ref2 - x_hz[0])),
     }
     for w in warn_list:
         warnings.warn(w, stacklevel=2)
@@ -1063,6 +1097,7 @@ def shear_2d(spectrum, plan: ShearPlan, *, t1_0: float = 0.0, t2_0: float = 0.0,
                          "recorded_phase0", "recorded_phase1", "recorded_phase0_f1",
                          "recorded_phase1_f1", "_read_used_saved_processing")}
     raw["shear"] = record
+    raw.pop("grid_reversed", None)      # the record's, for the new axes, replaces it
     raw["imag_partner_axis"] = view["partner"] if imag is not None else None
     # The recorded/user phase keys were dropped above (a reader-style
     # rebuild must not apply them again); what they did is still in the

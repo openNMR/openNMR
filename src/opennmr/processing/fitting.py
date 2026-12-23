@@ -33,6 +33,7 @@ straight into :func:`fit_spectrum` -- ``nmrtools2``'s
 
 from __future__ import annotations
 
+import warnings as _warnings
 from functools import lru_cache
 from math import comb
 
@@ -1250,9 +1251,12 @@ def auto_pick_peaks(spectrum: NMRSpectrum, x_unit: str = "ppm", prominence: floa
 # Fitting
 # ============================================================
 
+BASELINE_MODES = ("fit", "fixed", "none")
+
+
 def fit_spectrum(spectrum: NMRSpectrum, peak_defs, fit_regions=None, use_normalised=True, x_unit="ppm",
                   baseline_regions=None, baseline_sigma=2.5, baseline_max_iter=10,
-                  positive_intensity=True, allow_negative_intensity=False):
+                  positive_intensity=True, allow_negative_intensity=False, baseline="fit"):
     """
     Fit an NMR spectrum using nonlinear least squares.
 
@@ -1304,6 +1308,13 @@ def fit_spectrum(spectrum: NMRSpectrum, peak_defs, fit_regions=None, use_normali
         difference spectrum (see
         :func:`opennmr.processing.arithmetic.combine_spectra`). A
         per-peak ``bounds`` entry in ``peak_defs`` still overrides this.
+    baseline : {"fit", "fixed", "none"}, optional
+        The straight line under the peaks. "fit" (default): b0 and b1 are
+        fitted with the peaks, starting from the robust estimate, so their
+        uncertainty is part of every 1-sigma. "fixed": hold the estimate
+        (the behaviour before 0.14.1; peak tails near the edges can bias it,
+        and widths and eta with it). "none": no baseline (data already
+        baseline-corrected).
 
     Returns
     -------
@@ -1320,6 +1331,8 @@ def fit_spectrum(spectrum: NMRSpectrum, peak_defs, fit_regions=None, use_normali
     x_ref : float
         Reference x-value used for the baseline.
     """
+    if not positive_intensity or allow_negative_intensity:
+        _warnings.warn(NEGATIVE_INTENSITY_WARNING, UserWarning, stacklevel=2)
 
     x_full = spectrum.axis_values(0, unit=x_unit.lower())
     _multiplets.ensure_j_scale(peak_defs, getattr(spectrum.metadata, 'sfo1', None), x_unit)
@@ -1352,9 +1365,11 @@ def fit_spectrum(spectrum: NMRSpectrum, peak_defs, fit_regions=None, use_normali
         allow_negative_intensity=allow_negative_intensity,
     )
 
-    # Baseline is estimated from baseline-only regions and then held
-    # fixed during peak fitting.
-    is_free[-2:] = False
+    if baseline not in BASELINE_MODES:
+        raise ValueError(f"baseline must be one of {BASELINE_MODES}, not {baseline!r}.")
+    if baseline == "none":
+        p0[-2:] = 0.0
+    is_free[-2:] = baseline == "fit"
 
     lower, upper = build_bounds(fit_defs, positive_intensity=positive_intensity,
                                  allow_negative_intensity=allow_negative_intensity)
@@ -1394,29 +1409,57 @@ def fit_spectrum(spectrum: NMRSpectrum, peak_defs, fit_regions=None, use_normali
         full = reconstruct_full(p0, free_params, is_free)
         return build_model(x, full, peak_defs, x_ref)
 
-    try:
-        popt_free, pcov_free = _fit_progress.limited_curve_fit(
-            _fit_progress.tracked(model_wrapper, y, n_free=int(is_free.sum())), x, y, p0=p0[is_free], bounds=(lower[is_free], upper[is_free]),
-            label="The spectral fit",
-        )
-    except _fit_progress.FitNotConverged as exc:
-        # One retry from the best point reached, with each parameter
-        # scaled by its own sensitivity (x_scale="jac"). A parameter
-        # pinned at a bound (an amplitude capped by amplitude_bound_
-        # regions) leaves the others creeping along a nearly flat
-        # direction, which unscaled TRF crawls along until the limit
-        # (2026-10-17). Only a fit that failed is retried, so every
-        # converging fit is exactly as before; if the retry fails too,
-        # the original report stands.
-        start = p0[is_free] if exc.best_params is None or len(exc.best_params) != int(is_free.sum()) \
-            else np.clip(exc.best_params, lower[is_free], upper[is_free])
+    def solve():
         try:
             popt_free, pcov_free = _fit_progress.limited_curve_fit(
-                _fit_progress.tracked(model_wrapper, y, n_free=int(is_free.sum())), x, y, p0=start,
-                bounds=(lower[is_free], upper[is_free]), label="The spectral fit", x_scale="jac",
+                _fit_progress.tracked(model_wrapper, y, n_free=int(is_free.sum())), x, y, p0=p0[is_free], bounds=(lower[is_free], upper[is_free]),
+                label="The spectral fit",
             )
-        except _fit_progress.FitNotConverged:
-            raise exc from None
+        except _fit_progress.FitNotConverged as exc:
+            # One retry from the best point reached, with each parameter
+            # scaled by its own sensitivity (x_scale="jac"). A parameter
+            # pinned at a bound (an amplitude capped by amplitude_bound_
+            # regions) leaves the others creeping along a nearly flat
+            # direction, which unscaled TRF crawls along until the limit
+            # (2026-10-17). Only a fit that failed is retried, so every
+            # converging fit is exactly as before; if the retry fails too,
+            # the original report stands.
+            start = p0[is_free] if exc.best_params is None or len(exc.best_params) != int(is_free.sum()) \
+                else np.clip(exc.best_params, lower[is_free], upper[is_free])
+            try:
+                popt_free, pcov_free = _fit_progress.limited_curve_fit(
+                    _fit_progress.tracked(model_wrapper, y, n_free=int(is_free.sum())), x, y, p0=start,
+                    bounds=(lower[is_free], upper[is_free]), label="The spectral fit", x_scale="jac",
+                )
+            except _fit_progress.FitNotConverged:
+                raise exc from None
+        return popt_free, pcov_free
+
+    # "fit" is solved in two steps: first with the baseline held, then with it
+    # released from that answer. Released from the start, a peak that does not
+    # yet overlap its line (a drifting series) has almost no gradient, and the
+    # baseline is moved instead while the peak wanders off.
+    # A peak pushed to zero height by its lower bound (an inverted or absent
+    # peak) keeps the baseline held: a freed baseline lets the fit invent a
+    # broad peak elsewhere to soak up what the model cannot describe.
+    if baseline == "fit":
+        is_free[-2:] = False
+        popt_free, pcov_free = solve()
+        first = reconstruct_full(p0, popt_free, is_free)
+        heights, start = [], 0
+        for peak in peak_defs:
+            names = _peak_param_names(peak)
+            i = start + names.index("A")
+            if is_free[i] and lower[i] == 0:
+                heights.append(first[i])
+            start += len(names)
+        # Not after "stop, keeping the best": no second fit is started.
+        if not _fit_progress.stopped_early() and all(h > 1e-6 * np.ptp(y) for h in heights):
+            p0 = first
+            is_free[-2:] = True
+            popt_free, pcov_free = solve()
+    else:
+        popt_free, pcov_free = solve()
 
     popt = reconstruct_full(p0, popt_free, is_free)
 
@@ -1534,14 +1577,62 @@ def compute_integral_errors(popt, pcov, peak_defs, integrals):
     return errors
 
 
-def fit_quality(y, y_fit, n_params):
-    """Compute RMSE, chi-squared, and reduced chi-squared."""
+def estimate_fit_noise(y):
+    """Noise standard deviation of a spectrum, from the data alone.
+
+    ``y`` is cut into blocks, a straight line is removed from each, and the
+    25th percentile of the blocks' standard deviations is taken (corrected to
+    be unbiased for white noise). Blocks holding peaks have large deviations
+    and so do not enter; blocks of exact zeros (padding) are ignored.
+
+    Limits: it needs a quarter of the blocks to be essentially signal-free (it
+    reads high for a spectrum full of lines, making reduced chi^2 too small),
+    and it reads somewhat low for noise correlated over tens of points (heavy
+    zero-filling or line broadening). Returns nan when it cannot be estimated
+    (fewer than 64 points, or no noise at all).
+    """
+    y = np.asarray(y, dtype=float).ravel()
+    y = y[np.isfinite(y)]
+    if y.size < 64:
+        return float("nan")
+    length = int(np.clip(y.size // 64, 32, 256))
+    if y.size // length < 4:
+        length = y.size // 4
+    blocks = y[:(y.size // length) * length].reshape(-1, length)
+    t = np.arange(length) - (length - 1) / 2.0
+    centred = blocks - blocks.mean(axis=1, keepdims=True)
+    centred -= np.outer(centred @ t / (t @ t), t)
+    spread = np.sqrt((centred ** 2).sum(axis=1) / (length - 2))
+    spread = spread[spread > 0]
+    if spread.size == 0:
+        return float("nan")
+    sigma = np.percentile(spread, 25) / (1.0 - 0.6745 / np.sqrt(2.0 * (length - 2)))
+    if not sigma > 1e-12 * np.max(np.abs(y)):
+        return float("nan")
+    return float(sigma)
+
+
+def fit_quality(y, y_fit, n_params, noise_sigma=None, noise_from=None):
+    """Compute RMSE, the residual sum of squares and reduced chi-squared.
+
+    ``reduced_chi2`` is sum((residual / noise)^2) / (points - parameters): about
+    1 when the model explains the data to within the noise. The noise is
+    ``noise_sigma`` if given, otherwise estimated by :func:`estimate_fit_noise`
+    from ``noise_from`` (the whole spectrum, preferable when only a window was
+    fitted) or from ``y``. It is nan when no noise level can be estimated.
+    ``residual_variance`` is the unweighted sum(residual^2) / (points -
+    parameters); ``chi2`` is the unweighted sum of squares (kept for ranking
+    fits of the same data).
+    """
     residual = y - y_fit
     rmse = np.sqrt(np.mean(residual ** 2))
     chi2 = np.sum(residual ** 2)
-    red_chi2 = chi2 / max(len(y) - n_params, 1)
-    return {"rmse": rmse, "chi2": chi2, "reduced_chi2": red_chi2}
-
+    variance = chi2 / max(len(y) - n_params, 1)
+    if noise_sigma is None:
+        noise_sigma = estimate_fit_noise(y if noise_from is None else noise_from)
+    reduced = variance / noise_sigma ** 2 if noise_sigma > 0 else float("nan")
+    return {"rmse": rmse, "chi2": chi2, "reduced_chi2": reduced,
+            "residual_variance": variance, "noise_sigma": noise_sigma}
 
 def expand_pcov(pcov_free, mask, n_full):
     """Expand the free-parameter covariance matrix to the full parameter count."""
@@ -1551,6 +1642,44 @@ def expand_pcov(pcov_free, mask, n_full):
         for j, fj in enumerate(free_idx):
             pcov_full[fi, fj] = pcov_free[i, j]
     return pcov_full
+
+
+NEGATIVE_INTENSITY_WARNING = (
+    "Negative peak intensities are allowed. Check that every negative peak is real "
+    "(e.g. inversion recovery) and not a phasing or baseline error.")
+
+
+def zero_height_peaks(popt, peak_defs, y, lower):
+    """Indices of the peaks, held at zero height or above, that came out no
+    higher than the noise: absent from the data, or inverted."""
+    found, start = [], 0
+    noise = estimate_fit_noise(y)
+    threshold = 1e-6 * np.ptp(np.asarray(y, dtype=float))
+    if np.isfinite(noise):
+        threshold = max(threshold, noise)
+    for i, peak in enumerate(peak_defs):
+        names = _peak_param_names(peak)
+        j = start + names.index("A")
+        if lower[j] == 0 and popt[j] <= threshold:
+            found.append(i)
+        start += len(names)
+    return found
+
+
+def add_zero_height_warning(warnings, popt, peak_defs, y, is_free, lower, baseline="fit"):
+    """``warnings`` with one clear message for any peak of zero height (in
+    place of its "near lower bound" line), and the indices of those peaks."""
+    zero = zero_height_peaks(popt, peak_defs, y, lower)
+    if not zero:
+        return warnings, zero
+    drop = {f"Peak {i + 1} amplitude near lower bound" for i in zero}
+    kept = [w for w in warnings if not any(w.startswith(d) for d in drop)]
+    message = (f"Peak {', '.join(str(i + 1) for i in zero)} fitted no higher than the noise: "
+               "absent from this spectrum, or inverted (allow negative intensity to fit an "
+               "inverted peak).")
+    if baseline == "fit" and not is_free[-1]:
+        message += " The baseline was therefore held at its estimate, not fitted."
+    return kept + [message], zero
 
 
 def check_bound_hits(popt, pcov, is_free, lower, upper, peak_defs):
@@ -1638,7 +1767,7 @@ def extract_params_and_errors(popt, pcov, peak_defs, is_free):
 
 
 def print_fit_report(x, y, popt, pcov, peak_defs, warnings, is_free, components=None,
-                      save_txt=False, txt_filename="fit_report.txt"):
+                      save_txt=False, txt_filename="fit_report.txt", noise_from=None, metrics=None):
     """Print (and optionally save) a human-readable report of fitted
     parameters, uncertainties, integrals, and fit-quality metrics."""
 
@@ -1649,7 +1778,8 @@ def print_fit_report(x, y, popt, pcov, peak_defs, warnings, is_free, components=
         _, components = evaluate_fit(x, popt, peak_defs, x_ref=np.mean(x), return_components=True)
 
     y_fit = np.sum(components, axis=0)
-    metrics = fit_quality(y, y_fit, n_params)
+    if metrics is None:
+        metrics = fit_quality(y, y_fit, n_params, noise_from=noise_from)
     integrals, integrals_norm = compute_integrals(x, components)
 
     report = []
@@ -1858,7 +1988,8 @@ def NMR2D_fit_slices(slices: dict[str, list[NMRSpectrum]], peak_defs, mode: str 
                       allow_negative_intensity=False, sn_threshold=3,
                       show_report=False, show_warnings=True, seed_mode: str = "independent",
                       anchor_slice: int | None = None,
-                      amplitude_bound_regions=None) -> dict:
+                      amplitude_bound_regions=None,
+        baseline: str = "fit") -> dict:
     """
     Fit one or more extracted 2D NMR slices (rows and/or columns).
 
@@ -1871,7 +2002,7 @@ def NMR2D_fit_slices(slices: dict[str, list[NMRSpectrum]], peak_defs, mode: str 
         See :func:`fit_spectrum`.
     mode : {'rows', 'columns', 'both'}, optional
         Which extracted slices to fit.
-    fit_regions, baseline_regions, baseline_sigma, baseline_max_iter, x_unit :
+    fit_regions, baseline_regions, baseline_sigma, baseline_max_iter, x_unit, baseline :
         See :func:`fit_spectrum`.
     noise_region : tuple or list of tuples, optional
         If given, peaks with signal-to-noise below ``sn_threshold`` in
@@ -2125,7 +2256,7 @@ def NMR2D_fit_slices(slices: dict[str, list[NMRSpectrum]], peak_defs, mode: str 
             trace, local_peak_defs, fit_regions=fit_regions,
             use_normalised=normalize, baseline_regions=baseline_regions,
             baseline_sigma=baseline_sigma, baseline_max_iter=baseline_max_iter,
-            x_unit=x_unit,
+            x_unit=x_unit, baseline=baseline,
             positive_intensity=positive_intensity, allow_negative_intensity=allow_negative_intensity,
         )
 
@@ -2144,11 +2275,14 @@ def NMR2D_fit_slices(slices: dict[str, list[NMRSpectrum]], peak_defs, mode: str 
         integrals, integrals_norm = compute_integrals(x, components)
         errors = compute_integral_errors(popt, pcov, local_peak_defs, integrals)
 
-        metrics = fit_quality(y, y_fit, len(popt))
+        mask = build_region_mask(np.asarray(x), fit_regions)
+        metrics = fit_quality(y[mask], y_fit[mask], int(np.sum(is_free)), noise_from=y)
 
         lower, upper = build_bounds(local_peak_defs, positive_intensity=positive_intensity,
                                      allow_negative_intensity=allow_negative_intensity)
         warnings = check_bound_hits(popt, pcov, is_free, lower, upper, local_peak_defs)
+        warnings, zero_height = add_zero_height_warning(
+            warnings, popt, local_peak_defs, y, is_free, lower, baseline)
 
         slice_info = trace.metadata.raw["slice"]
 
@@ -2168,6 +2302,8 @@ def NMR2D_fit_slices(slices: dict[str, list[NMRSpectrum]], peak_defs, mode: str 
 
             "fit_quality": metrics,
             "warnings": warnings,
+            "zero_height_peaks": zero_height,
+            "negative_allowed": not positive_intensity or allow_negative_intensity,
             "peak_defs": local_peak_defs,
         }
 
@@ -2239,7 +2375,7 @@ def NMR2D_print_fit_report(fit, peak_defs=None, slice_index=None, slice_shift=No
             x=fit["x"], y=fit["y"], popt=fit["popt"], pcov=fit["pcov"],
             peak_defs=peak_defs if peak_defs is not None else fit.get("peak_defs", []),
             warnings=fit.get("warnings", []), is_free=fit["is_free"],
-            components=fit.get("components"),
+            components=fit.get("components"), metrics=fit.get("fit_quality"),
         )
     else:
         print("Fit report unavailable: fit dictionary does not contain the required fitting information.")

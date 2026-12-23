@@ -121,6 +121,7 @@ from .pnmr_simulator import (
     read_cif_with_occupancies, get_neighbors_by_shell,
     enumerate_local_environments, build_shift_table, shift_table_from_structure,
 )
+from ..processing.fitting import add_zero_height_warning
 from .fitting import (
     fit_spectrum, evaluate_fit, compute_integrals, compute_integral_errors,
     check_bound_hits, build_bounds, build_region_mask, expand_pcov,
@@ -806,11 +807,11 @@ def add_dominant_environment_labels(
 def _fit_peak_defs(results: Dict, peak_defs: List[dict], kept: pd.DataFrame,
                     fit_regions, x_unit: str, use_normalised: bool,
                     positive_intensity: bool, allow_negative_intensity: bool,
-                    baseline_regions, baseline_sigma: float, baseline_max_iter: int) -> dict:
+                    baseline_regions, baseline_sigma: float, baseline_max_iter: int, baseline: str = "fit") -> dict:
     popt, pcov_free, is_free, scale, x_ref = fit_spectrum(
         results, peak_defs, fit_regions=fit_regions, use_normalised=use_normalised,
         x_unit=x_unit, baseline_regions=baseline_regions, baseline_sigma=baseline_sigma,
-        baseline_max_iter=baseline_max_iter, positive_intensity=positive_intensity,
+        baseline_max_iter=baseline_max_iter, baseline=baseline, positive_intensity=positive_intensity,
         allow_negative_intensity=allow_negative_intensity,
     )
     pcov = expand_pcov(pcov_free, is_free, len(popt))
@@ -821,6 +822,8 @@ def _fit_peak_defs(results: Dict, peak_defs: List[dict], kept: pd.DataFrame,
     lower, upper = build_bounds(peak_defs, positive_intensity=positive_intensity,
                                  allow_negative_intensity=allow_negative_intensity)
     bound_warnings = check_bound_hits(popt, pcov, is_free, lower, upper, peak_defs)
+    bound_warnings, _zero = add_zero_height_warning(
+        bound_warnings, popt, peak_defs, results["real_spectrum"], is_free, lower, baseline)
 
     x_full = results["x_ppm"] if x_unit == "ppm" else results["x_Hz"]
     mask = build_region_mask(np.asarray(x_full), fit_regions)
@@ -886,7 +889,7 @@ def fit_predicted_spectrum(
     show_composition_labels=False, composition_label_kwargs=None,
     xlims="default", xlabel=None, pl_width=None, pl_height=None,
     sites_of_interest=None, ignore_sites=None, weight_by_occupancy=True,
-):
+        baseline="fit"):
     """
     End-to-end: predict environments from a CIF, group/filter them against
     an experimental spectrum, fit widths/intensities (+ eta) with their
@@ -1006,7 +1009,7 @@ def fit_predicted_spectrum(
         use_normalised=use_normalised, positive_intensity=positive_intensity,
         allow_negative_intensity=allow_negative_intensity,
         baseline_regions=baseline_regions, baseline_sigma=baseline_sigma,
-        baseline_max_iter=baseline_max_iter,
+        baseline_max_iter=baseline_max_iter, baseline=baseline,
     )
     popt, pcov = fitted["popt"], fitted["pcov"]
     is_free, bound_warnings = fitted["is_free"], fitted["bound_warnings"]
@@ -1401,7 +1404,7 @@ def refit_merged_groups(
     show_report: bool = True, show_composition_labels: bool = False,
     composition_label_kwargs: Optional[dict] = None, xlims="default", xlabel=None,
     pl_width=None, pl_height=None,
-) -> dict:
+        baseline: str = "fit") -> dict:
     """
     Re-fit a simplified peak set (from merge_low_integral_peaks or
     merge_groups_to_picks) against the SAME experimental spectrum the
@@ -1471,7 +1474,7 @@ def refit_merged_groups(
         use_normalised=use_normalised, positive_intensity=positive_intensity,
         allow_negative_intensity=allow_negative_intensity,
         baseline_regions=baseline_regions, baseline_sigma=baseline_sigma,
-        baseline_max_iter=baseline_max_iter,
+        baseline_max_iter=baseline_max_iter, baseline=baseline,
     )
 
     shift_report = _build_shift_report(kept, fitted["x_fit"], fitted["components"])
