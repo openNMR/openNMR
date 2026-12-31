@@ -758,6 +758,26 @@ def _site_sticks(site, ppm_axis, larmor_Hz, mas_Hz, order, transitions, beta_r, 
                   "n_time": prep["n_time"], "scheme": powder_scheme}
 
 
+def full_site_area(site, ppm_axis, larmor_Hz, mas_Hz, order, transitions, beta_r, n_zcw,
+                   powder_scheme="auto") -> float:
+    """One site's area (intensity x ppm) over its whole pattern, including
+    anything outside ``ppm_axis``. Broadening keeps the area, so the
+    unbroadened sticks are summed on an axis widened until the sum stops
+    growing."""
+    x = np.asarray(ppm_axis, dtype=float)
+    step = (x[-1] - x[0]) / (x.size - 1)
+    total = None
+    for pad in (3, 10, 30, 100):
+        extra = step * np.arange(1, pad * x.size + 1)
+        wide = np.concatenate([x[0] - extra[::-1], x, x[-1] + extra])
+        comp = _site_sticks(site, wide, larmor_Hz, mas_Hz, order, transitions, beta_r, n_zcw,
+                            powder_scheme=powder_scheme)[0]
+        previous, total = total, float(sum(c.sum() for c in comp.values()))
+        if previous is not None and total - previous <= 1e-4 * abs(total):
+            break
+    return float(site.amount * total * abs(step))
+
+
 def _broaden_site(site, comp, ppm_axis):
     return {g: site.amount * (_apply_broadening(c, ppm_axis, fwhm=site.fwhm,
                                                 lineshape=site.lineshape, eta=site.eta)
@@ -1218,7 +1238,8 @@ def plot_combined(result, nuclide="", show_sites=True, ax=None, pl_width=3.375,
     from .utils import NUC_label
     from ..plotting.accessibility import default_series_colours
     if font:
-        plt.rcParams["font.family"] = font
+        from ..plotting.style import installed_font
+        plt.rcParams["font.family"] = installed_font(font)
     if ax is None:
         fig = figure if figure is not None else plt.figure(figsize=(pl_width, pl_height))
         ax = fig.subplots()

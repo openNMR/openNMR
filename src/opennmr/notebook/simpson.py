@@ -1,7 +1,7 @@
 """
 Tools for importing SIMPSON-simulated NMR spectra and pulse-shape
 files, and for plotting them either alone or alongside spectra
-imported with nmrtools.one_d.NMR1dimport.
+imported with opennmr.notebook.one_d.NMR1dimport.
 
 Workflow
 --------
@@ -32,13 +32,13 @@ shared function if that drift becomes a problem in practice.
 
 SIMPSON files carry no observe frequency, so ppm conversion is
 optional and only happens if you supply `nuclide` (+ `field`, or an
-explicit `SFO1`). Confirmed against the real nmrtools.utils: despite
+explicit `SFO1`). Confirmed against the real opennmr.notebook.utils: despite
 its name, find_gamma alone does NOT derive an SFO1 from a nuclide+field
 pair -- it only ever returns {'Nuclide', 'gamma'} (gamma in Hz/T); every
 usage of it in one_d.py already has SFO1 known in advance (read from a
 Bruker acqus file), and find_gamma's role there is picking the
 canonical nuclide label given a known SFO1, not the reverse. The actual
-nuclide+field->SFO1 conversion nmrtools already has is
+nuclide+field->SFO1 conversion opennmr.notebook already has is
 utils.compute_BF1_SFO1(nuclide, B0_tesla), which _resolve_SFO1_from_field()
 below wraps.
 
@@ -60,7 +60,7 @@ explicitly (or B0_tesla-as-float unambiguously) instead.
 Design note: this conversational-field parsing only converts a string
 frequency to Tesla; the underlying nuclide+field(Tesla)->SFO1 step is
 utils.compute_BF1_SFO1, already shared by every *_spectrum_dict
-producer in nmrtools (see that function's own docstring). Consider
+producer in opennmr.notebook (see that function's own docstring). Consider
 moving _resolve_SFO1_from_field itself into utils.py (or teaching
 compute_BF1_SFO1 the same string convention directly) if another module
 ends up wanting the same "500"/"800" shorthand -- kept local to this
@@ -74,7 +74,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.cm as cmx
 
-from .utils import find_gamma, NUC_label, compute_BF1_SFO1
+from .utils import find_gamma, NUC_label, compute_BF1_SFO1, normalise_to_peak
 from .plotting import (
     setup_plotting, get_stack_colormap, apply_tick_style, apply_spine_style, save_figure,
 )
@@ -583,11 +583,7 @@ def _hz_to_ppm(x_Hz, nuclide, field, SFO1):
 
 
 def _normalise(y):
-    y = np.asarray(y, dtype=float)
-    span = y.max() - y.min()
-    if span == 0:
-        return y
-    return (y - y.min()) / span
+    return normalise_to_peak(y)
 
 
 # ============================================================
@@ -680,15 +676,8 @@ def SIMPSONimport(path, nuclide=None, field=None, SFO1=None, mass=1,
                 "f1p/f2p cropping needs a ppm axis – supply nuclide "
                 "(+field or SFO1)."
             )
-        # NMR1dimport's crop (np.argmax(xAxppm < f1p)) relies on its
-        # ppm axis always being descending (true for Bruker data, per
-        # its own SR/O1 convention) -- argmax returns the *first*
-        # match, which is only the crossover point if the array starts
-        # False. SIMPSONimport's x_Hz/x_ppm is ascending (built via
-        # linspace(-SW/2, SW/2, ...)), where that trick silently
-        # returns index 0 instead of the crossover -- caught this by
-        # testing against ad_echo.spe. Using an explicit mask instead
-        # so cropping is correct regardless of axis order.
+        # An explicit mask, so cropping does not depend on axis order
+        # (SIMPSON axes ascend, Bruker ones descend).
         lo, hi = (f1p, f2p) if f1p < f2p else (f2p, f1p)
         mask = (x_ppm >= lo) & (x_ppm <= hi)
         if not mask.any():

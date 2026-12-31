@@ -1,11 +1,11 @@
 """
-Relaxation-curve fitting (T1, T2, T1rho) for nmrtools.
+Relaxation-curve fitting (T1, T2, T1rho) for opennmr.notebook.
 
 This module is deliberately decoupled from the peak-fitting machinery
 in ``fitting.py``: it operates on plain ``(t, y[, y_err])`` arrays, so
 it can fit a relaxation curve to *any* series of intensities/integrals
 against delay time, not only ones produced by
-:func:`nmrtools.fitting.NMR2D_fit_slices`. A convenience wrapper,
+:func:`opennmr.notebook.fitting.NMR2D_fit_slices`. A convenience wrapper,
 :func:`NMR2D_fit_relaxation`, is provided for the common case of
 fitting directly from that function's output.
 
@@ -19,7 +19,7 @@ Models provided
   for distributions of relaxation times)
 
 An intensity series can come from either fitted peaks
-(:func:`nmrtools.fitting.NMR2D_fit_slices`) or, when individual peaks
+(:func:`opennmr.notebook.fitting.NMR2D_fit_slices`) or, when individual peaks
 aren't cleanly resolved enough to be worth modelling, direct
 region integration (:func:`NMR2D_integrate_slices`) -- both produce
 output shaped the same way, so :func:`NMR2D_fit_relaxation` accepts
@@ -48,7 +48,7 @@ from .plotting import setup_plotting, apply_tick_style, apply_spine_style, save_
 from .fitting import build_region_mask, estimate_baseline_robust, estimate_noise_level, NMR2D_fit_slices
 from .two_d import NMR2dimport, NMR2D_get_slices, NMR2D_plot_slices, prepare_trace_for_fit
 from ..processing import relaxometry as _relaxometry
-from ..processing.relaxation import inversion_exclusion
+from ..processing.relaxation import inversion_exclusion, usable_sigma
 from ..processing.relaxometry import triexponential_decay, triexponential_recovery  # noqa: F401
 
 # numpy >= 2.0 renamed trapz -> trapezoid
@@ -231,7 +231,7 @@ def fit_relaxation(t, y, model="inversion_recovery", y_err=None, p0=None,
 
     y_err : array-like, optional
         Per-point uncertainty (e.g. ``integral_errors`` from
-        :func:`nmrtools.fitting.NMR2D_fit_slices`). If given, used as
+        :func:`opennmr.notebook.fitting.NMR2D_fit_slices`). If given, used as
         ``sigma`` in the least-squares fit (points are weighted by
         1/error^2) and reported back as parameter uncertainties that
         account for the measurement errors rather than only the
@@ -299,7 +299,14 @@ def fit_relaxation(t, y, model="inversion_recovery", y_err=None, p0=None,
         full.update(zip(free_names, free_vals))
         return func(t, *[full[p] for p in param_names])
 
-    sigma = y_err if (y_err is not None and np.all(np.isfinite(y_err)) and np.all(y_err > 0)) else None
+    if not (np.all(np.isfinite(t)) and np.all(np.isfinite(y))):
+        bad = np.flatnonzero(~(np.isfinite(t) & np.isfinite(y)))
+        raise ValueError(f"Delay or intensity is not a number at point(s) "
+                         f"{', '.join(str(i + 1) for i in bad)} (sorted by delay): "
+                         "remove them before fitting.")
+    sigma, weight_note = usable_sigma(y_err)
+    if weight_note:
+        _warnings.warn(weight_note, UserWarning, stacklevel=2)
 
     fit_kwargs = dict(spec.get("curve_fit_kwargs") or {})
 
@@ -338,6 +345,7 @@ def fit_relaxation(t, y, model="inversion_recovery", y_err=None, p0=None,
         "popt": popt, "pcov": pcov, "free_names": free_names,
         "fixed": dict(fixed), "bounds": (list(lo_full), list(hi_full)),
         "t": t, "y": y, "y_err": y_err, "y_fit": y_fit,
+        "weighted": sigma is not None, "warnings": [weight_note] if weight_note else [],
         "fit_quality": {"rmse": rmse, "chi2": chi2, "reduced_chi2": red_chi2},
     }
     return _relaxometry.sort_components(result, spec.get("components"))
@@ -454,7 +462,7 @@ def NMR2D_integrate_slices(slices, regions, mode="rows", region_labels=None,
     """
     Integrate one or more extracted 2D NMR slices (rows and/or
     columns) over user-specified x-axis regions -- a peak-fitting-free
-    alternative to :func:`nmrtools.fitting.NMR2D_fit_slices`, useful
+    alternative to :func:`opennmr.notebook.fitting.NMR2D_fit_slices`, useful
     when individual peaks are too poorly resolved or overlapping to
     be worth modelling, and a bulk-region integral (e.g. an aromatic
     region ``[6.5, 8.0]`` vs an aliphatic region ``[0.5, 3.0]``) is
@@ -463,7 +471,7 @@ def NMR2D_integrate_slices(slices, regions, mode="rows", region_labels=None,
     Parameters
     ----------
     slices : dict
-        Output of :func:`nmrtools.two_d.NMR2D_get_slices`.
+        Output of :func:`opennmr.notebook.two_d.NMR2D_get_slices`.
     regions : list of (float, float)
         x-axis regions to integrate, e.g. ``[[3.4, 4.5], [4.5, 8.0]]``
         -- as many as you like. Order is preserved and matches the
@@ -478,17 +486,17 @@ def NMR2D_integrate_slices(slices, regions, mode="rows", region_labels=None,
         Normalise each trace (to its own max) before integrating.
     subtract_baseline : bool, optional
         Estimate and subtract a robust linear baseline (see
-        :func:`nmrtools.fitting.estimate_baseline_robust`) before
+        :func:`opennmr.notebook.fitting.estimate_baseline_robust`) before
         integrating each region. Recommended: an unsubtracted baseline
         offset biases every region's integral by an amount that
         depends on the region's width, which then propagates directly
         into a distorted relaxation curve. Default True.
     baseline_regions, baseline_sigma, baseline_max_iter : optional
-        See :func:`nmrtools.fitting.estimate_baseline_robust`.
+        See :func:`opennmr.notebook.fitting.estimate_baseline_robust`.
     noise_region : tuple or list of tuples, optional
         Region(s) used to estimate each slice's noise level for
         integral error propagation (see
-        :func:`nmrtools.fitting.estimate_noise_level`). If None, the
+        :func:`opennmr.notebook.fitting.estimate_noise_level`). If None, the
         first/last 5% of each slice is used. Errors are propagated
         analytically through the trapezoidal rule (exact for
         independent per-point Gaussian noise), not just assumed
@@ -510,7 +518,7 @@ def NMR2D_integrate_slices(slices, regions, mode="rows", region_labels=None,
     Returns
     -------
     dict with keys ``"rows"`` and ``"columns"``, shaped closely enough
-    to match :func:`nmrtools.fitting.NMR2D_fit_slices`'s output to be
+    to match :func:`opennmr.notebook.fitting.NMR2D_fit_slices`'s output to be
     used interchangeably with :func:`NMR2D_fit_relaxation`: each entry
     has ``slice``, ``slice_type``, ``index``, ``shift``, ``x``, ``y``,
     ``integrals``, ``integral_errors``, ``integrals_norm``, ``regions``.
@@ -558,7 +566,7 @@ def NMR2D_integrate_slices(slices, regions, mode="rows", region_labels=None,
             if len(x_r) < 2:
                 raise ValueError(f"Region ({lo}, {hi}) contains fewer than 2 points.")
 
-            # x_ppm (and x_Hz) run in descending order by nmrtools'
+            # x_ppm (and x_Hz) run in descending order by openNMR's
             # convention (see NMR1dimport); sort ascending first so the
             # integral's sign reflects the data, not the axis direction
             # (np.trapz flips sign under a descending x otherwise).
@@ -603,7 +611,7 @@ def NMR2D_integrate_slices(slices, regions, mode="rows", region_labels=None,
 def _get_delays(fits, vdlist=None):
     """Resolve delay times (seconds), sorted with the fits, for a
     ``fitted["rows"]``/``fitted["columns"]`` list from
-    :func:`nmrtools.fitting.NMR2D_fit_slices`."""
+    :func:`opennmr.notebook.fitting.NMR2D_fit_slices`."""
 
     if vdlist is None:
         datapath = next(
@@ -615,7 +623,7 @@ def _get_delays(fits, vdlist=None):
                 "No vdlist given and none could be recovered from the "
                 "fitted slices – pass vdlist explicitly (a Bruker "
                 "experiment path, the dict from "
-                "nmrtools.utils.read_vdlist(), or an array of delays "
+                "opennmr.notebook.utils.read_vdlist(), or an array of delays "
                 "in seconds indexed by 1-based F1 slice index)."
             )
         vdlist = datapath
@@ -645,20 +653,20 @@ def NMR2D_fit_relaxation(fits, model="inversion_recovery", vdlist=None,
                           fixed=None, show_report=True):
     """
     Fit relaxation curves to every peak's integral series across a
-    :func:`nmrtools.fitting.NMR2D_fit_slices` output (T1/T2/T1rho
+    :func:`opennmr.notebook.fitting.NMR2D_fit_slices` output (T1/T2/T1rho
     pseudo-2D series).
 
     Parameters
     ----------
     fits : list
         ``fitted["rows"]`` or ``fitted["columns"]`` from
-        :func:`nmrtools.fitting.NMR2D_fit_slices`. Every entry must
+        :func:`opennmr.notebook.fitting.NMR2D_fit_slices`. Every entry must
         have been fitted against the *same* ``peak_defs``, in the
         same order, or the per-peak series below are meaningless.
     model : str
         See :data:`RELAXATION_MODELS`.
     vdlist : optional
-        See :func:`nmrtools.fitting.NMR2D_plot_integrals` -- same
+        See :func:`opennmr.notebook.fitting.NMR2D_plot_integrals` -- same
         resolution rules apply.
     peak_labels : list of str, optional
     normalised : bool, optional
@@ -703,18 +711,19 @@ def NMR2D_fit_relaxation(fits, model="inversion_recovery", vdlist=None,
             errs = [fit.get("integral_errors", [None])[peak_i]
                     if len(fit.get("integral_errors", [])) > peak_i else None
                     for fit in fits]
-            if all(e is not None and np.isfinite(e) for e in errs):
+            # A missing (nan) or zero error is left for fit_relaxation to
+            # substitute and report; it must not switch weighting off.
+            if all(e is not None for e in errs):
                 # A fit to (near) noise-free data gives errors that are only
                 # rounding, differing by orders of magnitude: as weights
                 # they would let one point decide the curve.
                 heights = np.abs(y[np.isfinite(y)])
                 floor = 1e-6 * heights.max() if heights.size else 0.0
-                y_err = np.maximum(np.array(errs, dtype=float)[order], floor)
+                errs = np.array(errs, dtype=float)[order]
+                y_err = np.where(errs > 0, np.maximum(errs, floor), errs)
 
         keep, note = inversion_exclusion(fits, peak_i, model)
         valid = np.isfinite(y) & keep[order]
-        if y_err is not None:
-            valid &= np.isfinite(y_err)
 
         fit_result = fit_relaxation(t_peak[valid], y[valid], model=model,
                                      y_err=None if y_err is None else y_err[valid],
@@ -723,7 +732,7 @@ def NMR2D_fit_relaxation(fits, model="inversion_recovery", vdlist=None,
         label = (peak_labels[peak_i] if peak_labels is not None and peak_i < len(peak_labels)
                  else f"Peak {peak_i + 1}")
         fit_result["peak_label"] = label
-        fit_result["warnings"] = [note] if note else []
+        fit_result["warnings"] = fit_result.get("warnings", []) + ([note] if note else [])
         if note:
             _warnings.warn(f"{label}: {note}", UserWarning, stacklevel=2)
         results.append(fit_result)
@@ -835,7 +844,7 @@ def NMR2D_plot_relaxation(fit_results, show_series=None, annotate=False,
     xlabel, ylabel : str, optional
     logplot : {False, 'x', 'y', 'both'}, optional
     pl_width, pl_height, font, fontsize, output_format : optional
-        See :func:`nmrtools.plotting.setup_plotting`.
+        See :func:`opennmr.notebook.plotting.setup_plotting`.
     colours : colour or list of colours, optional
         Colour for each series' data points (markers/error bars). A
         single colour applies to every series; a list gives one colour
@@ -882,7 +891,7 @@ def NMR2D_plot_relaxation(fit_results, show_series=None, annotate=False,
     n_curve_points : int, optional
         Resolution of the plotted fitted curve.
     save_fig, fig_name, save_format : optional
-        See :func:`nmrtools.plotting.save_figure`.
+        See :func:`opennmr.notebook.plotting.save_figure`.
 
     Returns
     -------
@@ -1032,21 +1041,21 @@ def NMR2D_relaxation_workflow(datapath, procno=1,
         Bruker pseudo-2D experiment path.
     procno : int, optional
     rows, columns, row_shifts, column_shifts, row_width, column_width : optional
-        Slice selection -- see :func:`nmrtools.two_d.NMR2D_get_slices`.
+        Slice selection -- see :func:`opennmr.notebook.two_d.NMR2D_get_slices`.
         Exactly one of the row-/column- pairs should be given (e.g.
         ``rows=list(range(1, n_slices + 1))`` for every row of a
         pseudo-2D series).
     integration : {'peaks', 'regions'}, optional
         ``'peaks'`` (default): fit ``peak_defs`` to each slice and use
         the fitted peak integrals (see
-        :func:`nmrtools.fitting.NMR2D_fit_slices`).
+        :func:`opennmr.notebook.fitting.NMR2D_fit_slices`).
         ``'regions'``: skip peak fitting and directly integrate each
         slice over the x-ranges in ``regions`` (see
         :func:`NMR2D_integrate_slices`) -- for when individual peaks
         aren't cleanly resolved enough to be worth modelling.
     peak_defs : list of dict
         Required if ``integration='peaks'``. See
-        :func:`nmrtools.fitting.fit_spectrum`.
+        :func:`opennmr.notebook.fitting.fit_spectrum`.
     regions : list of (float, float), or ``"auto"``
         Required if ``integration='regions'``, e.g.
         ``[[3.4, 4.5], [4.5, 8.0]]`` -- as many as you like. ``"auto"``
@@ -1094,7 +1103,7 @@ def NMR2D_relaxation_workflow(datapath, procno=1,
         None (default), every series is shown.
     show_slices : bool, optional
         Also plot the raw extracted slices (see
-        :func:`nmrtools.two_d.NMR2D_plot_slices`) -- off by default,
+        :func:`opennmr.notebook.two_d.NMR2D_plot_slices`) -- off by default,
         since the point of this workflow is the relaxation curve;
         turn on to sanity-check the extraction.
     show_fit : bool, optional
@@ -1106,7 +1115,7 @@ def NMR2D_relaxation_workflow(datapath, procno=1,
         :func:`format_time_value`). Default True.
     show_report, show_warnings : bool, optional
     colour_spectra, offset_scale, xlims : optional
-        Forwarded to :func:`nmrtools.two_d.NMR2D_plot_slices` when
+        Forwarded to :func:`opennmr.notebook.two_d.NMR2D_plot_slices` when
         ``show_slices=True``.
     colours, fit_colours, fit_shade, annotate_position, annotate_offset,
     annotate_ha, annotate_va : optional
@@ -1116,7 +1125,7 @@ def NMR2D_relaxation_workflow(datapath, procno=1,
         fit curve drawn as a paler shade of the same colour.
     font, fontsize : optional
     save_fig, fig_name, save_format : optional
-        See :func:`nmrtools.plotting.save_figure`. When both
+        See :func:`opennmr.notebook.plotting.save_figure`. When both
         ``show_slices`` and ``show_fit`` are True and ``save_fig`` is
         True, the slices figure is saved as ``f"{fig_name}_slices"``.
 

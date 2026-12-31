@@ -7,17 +7,22 @@ Workflow
 
     NMR1dimport   -> plot manually with matplotlib, or
                   -> NMR1dplot (optionally with VOCS processing)
-                  -> hand off to nmrtools.fitting for peak fitting
+                  -> hand off to opennmr.notebook.fitting for peak fitting
 """
 
 import os
+import warnings
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.cm as cmx
 from matplotlib.ticker import MaxNLocator
 from scipy.interpolate import interp1d
 
-from .utils import find_gamma, NUC_label, read_bruker_metadata, read_bruker_fid
+from .utils import (
+    find_gamma, NUC_label, read_bruker_metadata, read_bruker_fid,
+    normalise_to_peak, broadcast_per_spectrum,
+)
+from ..io.bruker import read_1d_processed
 from .plotting import (
     setup_plotting, get_stack_colormap, get_contour_cmap, apply_tick_style,
     apply_spine_style, save_figure,
@@ -85,8 +90,8 @@ def NMR1dimport(data_path, procno=1, mass=1, f1p=0, f2p=0, VOCS=False,
         ``real_spectrum``, ``imag_spectrum``        : intensity, scaled
             by sample mass and number of scans.
         ``normalised_real_spectrum``,
-        ``normalised_imag_spectrum``                : intensity scaled
-            to [0, 1].
+        ``normalised_imag_spectrum``                : intensity divided
+            by the largest absolute value (zero stays at zero).
         ``nuclide``                                 : e.g. "1H", "27Al".
         ``BF1``, ``SFO1``                           : spectrometer
             frequencies in MHz.
@@ -106,93 +111,31 @@ def NMR1dimport(data_path, procno=1, mass=1, f1p=0, f2p=0, VOCS=False,
     >>> spec = NMR1dimport(r"C:\\data\\exp1", VOCS=True, pulse="P2")
     """
 
-    real_spectrum_path = os.path.join(data_path, "pdata", str(procno), "1r")
-    imag_spectrum_path = os.path.join(data_path, "pdata", str(procno), "1i")
-    procs = os.path.join(data_path, "pdata", str(procno), "procs")
     acqus = os.path.join(data_path, "acqus")
 
-    if heteronuclear_2d_slice:
-        if slice_dimension == 2:
-            acqus_axis = os.path.join(data_path, "acqu2s")
-        elif slice_dimension == 3:
-            acqus_axis = os.path.join(data_path, "acqu3s")
-        else:
-            raise ValueError("slice_dimension must be 2 or 3")
+    # The same reader the GUI's loader uses for processed data, so the
+    # two cannot disagree (byte order, data type, scaling, cropping).
+    spectrum = read_1d_processed(
+        data_path, procno=procno, mass=mass, f1p=f1p, f2p=f2p,
+        heteronuclear_2d_slice=heteronuclear_2d_slice, slice_dimension=slice_dimension,
+    )
+    axis = spectrum.axes[0]
+    xAxppm, xAxHz = axis.ppm, axis.hz
+    real_spectrum = np.array(spectrum.data, dtype=float)
+    if spectrum.data_imag is None:
+        warnings.warn(f"{data_path}, procno {procno}: no imaginary spectrum, so it cannot "
+                      "be phased; 'imag_spectrum' is all zeros.", stacklevel=2)
+        imag_spectrum = np.zeros_like(real_spectrum)
     else:
-        acqus_axis = acqus
+        imag_spectrum = np.array(spectrum.data_imag, dtype=float)
 
-    real_spectrum = np.fromfile(real_spectrum_path, dtype='int32', count=-1)
-    imag_spectrum = np.fromfile(imag_spectrum_path, dtype='int32', count=-1)
-
-    meta = read_bruker_metadata(acqus_axis)
-
+    axis_file = f"acqu{slice_dimension}s" if heteronuclear_2d_slice else "acqus"
+    meta = read_bruker_metadata(os.path.join(data_path, axis_file))
     NUC = meta["NUC"]
     OBS = meta["OBS"]
-    SFO1 = meta["SFO1"]
-    O1 = meta["O1"]
-
+    # The processed reference frequency (procs SF), which the ppm axis uses.
+    SF = spectrum.metadata.sfo1
     acq_meta = read_bruker_metadata(acqus)
-
-    NS = acq_meta["NS"]
-
-    # ----- processing parameters (procs) -----
-
-    SWstr = '##$SW_p= '
-    SIstr = '##$SI= '
-    SFstr = '##$SF= '
-    NCstr = '##$NC_proc= '
-
-    SW = float("NaN")
-    SI = float("NaN")
-    SF = float("NaN")
-    NC_proc = float("NaN")
-
-    with open(procs, "rb") as inp:
-        for line in inp:
-            if SWstr in line.decode():
-                linestr = line.decode()
-                SW = float(linestr[len(SWstr):len(linestr) - 1])
-            if SIstr in line.decode():
-                linestr = line.decode()
-                SI = float(linestr[len(SIstr):len(linestr) - 1])
-            if SFstr in line.decode():
-                linestr = line.decode()
-                SF = float(linestr[len(SFstr):len(linestr) - 1])
-            if NCstr in line.decode():
-                linestr = line.decode()
-                NC_proc = float(linestr[len(NCstr):len(linestr) - 1])
-            if ~np.isnan(SW) and ~np.isnan(SI) and ~np.isnan(NC_proc) and ~np.isnan(SF):
-                break
-
-    # ----- x axis -----
-    SR = (SF - OBS) * 1000000  # convert to MHz
-    true_centre = O1 - SR
-    xmin = true_centre - SW / 2
-    xmax = true_centre + SW / 2
-    xAxHz = xmax - np.arange(int(SI)) * (SW / int(SI))
-    xAxppm = xAxHz / SF
-    real_spectrum = real_spectrum * 2 ** NC_proc
-    imag_spectrum = imag_spectrum * 2 ** NC_proc
-
-    if f1p != 0 or f2p != 0:
-        xlowi = np.argmax(xAxppm < f1p)
-        xhighi = np.argmax(xAxppm < f2p)
-        if xlowi > xhighi:
-            xlowi, xhighi = xhighi, xlowi
-        xAxppm = xAxppm[xlowi:xhighi]
-        xAxHz = xAxHz[xlowi:xhighi]
-        real_spectrum = real_spectrum[xlowi:xhighi]
-        imag_spectrum = imag_spectrum[xlowi:xhighi]
-
-    real_spectrum_norm = (
-        (real_spectrum - min(real_spectrum)) / (max(real_spectrum) - min(real_spectrum))
-    )
-    real_spectrum = real_spectrum / mass / NS
-
-    imag_spectrum_norm = (
-        (imag_spectrum - min(imag_spectrum)) / (max(imag_spectrum) - min(imag_spectrum))
-    )
-    imag_spectrum = imag_spectrum / mass / NS
 
     if VOCS:
 
@@ -209,6 +152,10 @@ def NMR1dimport(data_path, procno=1, mass=1, f1p=0, f2p=0, VOCS=False,
 
         real_spectrum *= scaling
         imag_spectrum *= scaling
+
+    # After any VOCS correction, so both forms describe the same data.
+    real_spectrum_norm = normalise_to_peak(real_spectrum)
+    imag_spectrum_norm = normalise_to_peak(imag_spectrum)
 
     results = {
         'x_ppm': xAxppm, 'x_Hz': xAxHz,
@@ -392,14 +339,14 @@ def NMR1dplot(data_paths, mass=[1], procno=[1], colour='black', f1p=0, f2p=0,
         ``vocs_sum`` is False.
 
     font, fontsize : optional
-        Typeface settings, see :func:`nmrtools.plotting.setup_plotting`.
+        Typeface settings, see :func:`opennmr.notebook.plotting.setup_plotting`.
 
     x_unit : {'ppm', 'Hz'}, optional
         Unit used for the x-axis.
 
     output_format : {'', 'manuscript', 'presentation'}, optional
         Predefined figure formatting, see
-        :func:`nmrtools.plotting.setup_plotting`.
+        :func:`opennmr.notebook.plotting.setup_plotting`.
 
     vocs_sum, plot_vocs_parts, vocs_average, vocs_pulse, vocs_npoints,
     vocs_colours, vocs_yoffset, heteronuclear_2d_slice : optional
@@ -447,7 +394,7 @@ def NMR1dplot(data_paths, mass=[1], procno=[1], colour='black', f1p=0, f2p=0,
     field : optional
 
     save_fig : bool, optional
-        If True, save the figure (see :func:`nmrtools.plotting.save_figure`).
+        If True, save the figure (see :func:`opennmr.notebook.plotting.save_figure`).
         Default False.
 
     fig_name : str, optional
@@ -484,7 +431,7 @@ def NMR1dplot(data_paths, mass=[1], procno=[1], colour='black', f1p=0, f2p=0,
 
     heatmap_cmap : str, optional
         Colour map for the heatmap (see
-        :func:`nmrtools.plotting.get_contour_cmap` for the allow-list,
+        :func:`opennmr.notebook.plotting.get_contour_cmap` for the allow-list,
         or any matplotlib colormap name). Only used if ``heatmap=True``.
 
     heatmap_vmin, heatmap_vmax : float, optional
@@ -521,7 +468,7 @@ def NMR1dplot(data_paths, mass=[1], procno=[1], colour='black', f1p=0, f2p=0,
 
     common_range : {'intersection', 'union'}, optional
         How the common x-axis used to interpolate all spectra onto the
-        heatmap grid is chosen -- see :func:`nmrtools.arithmetic.combine_spectra`.
+        heatmap grid is chosen -- see :func:`opennmr.notebook.arithmetic.combine_spectra`.
         Default ``'intersection'``. Only used if ``heatmap=True``.
 
     heatmap_npoints : int, optional
@@ -562,17 +509,8 @@ def NMR1dplot(data_paths, mass=[1], procno=[1], colour='black', f1p=0, f2p=0,
             inset=inset, ax=ax, fig=fig,
         )
 
-    if len(mass) != len(data_paths):
-        if mass != [1]:
-            print("Mass list length doesn't match number of data files, "
-                  "continuing with assumption that all masses are equal.")
-        mass = [1] * len(data_paths)
-
-    if len(procno) != len(data_paths):
-        if procno != [1]:
-            print("procno list length doesn't match number of data files, "
-                  "continuing with assumption that all are 1.")
-        procno = [1] * len(data_paths)
+    mass = broadcast_per_spectrum(mass, len(data_paths), "mass")
+    procno = broadcast_per_spectrum(procno, len(data_paths), "procno")
 
     standalone = ax is None
 
@@ -693,7 +631,7 @@ def NMR1dplot(data_paths, mass=[1], procno=[1], colour='black', f1p=0, f2p=0,
 
             ax.plot(x, y + yBase, color=scalarMap.to_rgba(values[cnt]), linewidth=1.5)
 
-            yBase += max(y) * (1 + yoffset)
+            yBase += np.ptp(y) * (1 + yoffset)
             cnt += 1
 
     if xlims == 'default':
@@ -748,7 +686,7 @@ def NMR1dheatmap(data_paths, mass=[1], procno=[1], f1p=0, f2p=0,
 
     Every spectrum is imported with :func:`NMR1dimport`, then all
     spectra are interpolated onto one common x-axis with
-    :func:`nmrtools.arithmetic.combine_spectra` (the same interpolation
+    :func:`opennmr.notebook.arithmetic.combine_spectra` (the same interpolation
     machinery used for signed spectrum combinations), stacked into a
     ``(n_spectra, npoints)`` matrix, and displayed with
     ``pcolormesh``. Rows are evenly spaced (one per input spectrum,
@@ -807,7 +745,7 @@ def NMR1dheatmap(data_paths, mass=[1], procno=[1], f1p=0, f2p=0,
         Default 5.
 
     common_range : {'intersection', 'union'}, optional
-        Passed to :func:`nmrtools.arithmetic.combine_spectra` to build
+        Passed to :func:`opennmr.notebook.arithmetic.combine_spectra` to build
         the common x-axis. ``'intersection'`` (default) only uses the
         x-range covered by every input spectrum -- recommended here,
         since ``'union'`` would zero-fill each row outside that
@@ -823,14 +761,14 @@ def NMR1dheatmap(data_paths, mass=[1], procno=[1], f1p=0, f2p=0,
         common x-axis. Default ``'linear'``.
 
     normalise : bool, optional
-        If True (default), normalise each spectrum to [0, 1] before
+        If True (default), divide each spectrum by its largest absolute value before
         interpolation (matches :func:`NMR1dimport`'s
         ``normalised_real_spectrum``), so no single spectrum's
         intensity dominates the colour scale.
 
     cmap : str, optional
         Colour map for the heatmap. Checked first against
-        :func:`nmrtools.plotting.get_contour_cmap`'s allow-list, then
+        :func:`opennmr.notebook.plotting.get_contour_cmap`'s allow-list, then
         falls back to any matplotlib colormap name.
 
     vmin, vmax : float, optional
@@ -847,11 +785,11 @@ def NMR1dheatmap(data_paths, mass=[1], procno=[1], f1p=0, f2p=0,
         Figure size in inches.
 
     font, fontsize : optional
-        Typeface settings, see :func:`nmrtools.plotting.setup_plotting`.
+        Typeface settings, see :func:`opennmr.notebook.plotting.setup_plotting`.
 
     output_format : {'', 'manuscript', 'presentation'}, optional
         Predefined figure formatting, see
-        :func:`nmrtools.plotting.setup_plotting`.
+        :func:`opennmr.notebook.plotting.setup_plotting`.
 
     heteronuclear_2d_slice : optional
         See :func:`NMR1dimport`.
@@ -891,10 +829,10 @@ def NMR1dheatmap(data_paths, mass=[1], procno=[1], f1p=0, f2p=0,
         is not, it is inferred from ``ax.figure``.
 
     field : optional
-        See :func:`nmrtools.utils.find_gamma`.
+        See :func:`opennmr.notebook.utils.find_gamma`.
 
     save_fig : bool, optional
-        If True, save the figure (see :func:`nmrtools.plotting.save_figure`).
+        If True, save the figure (see :func:`opennmr.notebook.plotting.save_figure`).
         Default False.
 
     fig_name : str, optional
@@ -925,17 +863,8 @@ def NMR1dheatmap(data_paths, mass=[1], procno=[1], f1p=0, f2p=0,
     if len(data_paths) < 2:
         raise ValueError("Need at least 2 spectra to build a heatmap.")
 
-    if len(mass) != len(data_paths):
-        if mass != [1]:
-            print("Mass list length doesn't match number of data files, "
-                  "continuing with assumption that all masses are equal.")
-        mass = [1] * len(data_paths)
-
-    if len(procno) != len(data_paths):
-        if procno != [1]:
-            print("procno list length doesn't match number of data files, "
-                  "continuing with assumption that all are 1.")
-        procno = [1] * len(data_paths)
+    mass = broadcast_per_spectrum(mass, len(data_paths), "mass")
+    procno = broadcast_per_spectrum(procno, len(data_paths), "procno")
 
     if y_ticks not in ('none', 'all', 'auto'):
         raise ValueError("y_ticks must be one of 'none', 'all', 'auto'.")
@@ -1340,7 +1269,7 @@ def VOCSSum(data_paths, procno=1, heteronuclear_2d_slice=False, slice_dimension=
 # The Bruker delay/constant/loop-counter indices used to find the
 # echo spacing, blanking, and echo count (``D[6]``, ``D[3]``,
 # ``CNST[20]``, ``L[22]`` by default) are a property of the pulse
-# program, not a fixed nmrtools convention -- they are exposed as
+# program, not a fixed opennmr.notebook convention -- they are exposed as
 # keyword arguments so a different CPMG pulse program can be
 # supported by overriding them, rather than requiring a code change.
 
@@ -1358,7 +1287,7 @@ def _cpmg_first_echo_point(fid, offset=20):
     Parameters
     ----------
     fid : ndarray of complex
-        Raw FID, as returned by :func:`nmrtools.utils.read_bruker_fid`.
+        Raw FID, as returned by :func:`opennmr.notebook.utils.read_bruker_fid`.
 
     offset : int, optional
         Number of extra points to move past the detected first
@@ -1696,7 +1625,7 @@ def CPMGprocess(data_path, procno=1, mass=1, fid_name="fid",
         ``real_spectrum``, ``imag_spectrum``, their normalised
         counterparts, ``nuclide``, ``BF1``, ``SFO1``, ``path``), so
         the output can be handed to the same downstream tools (e.g.
-        :func:`nmrtools.fitting.fit_spectrum`). Plus CPMG-specific
+        :func:`opennmr.notebook.fitting.fit_spectrum`). Plus CPMG-specific
         diagnostics:
 
         ``num_echoes``, ``num_echoes_used``  : echoes acquired vs. co-added.
@@ -1720,7 +1649,7 @@ def CPMGprocess(data_path, procno=1, mass=1, fid_name="fid",
     Notes
     -----
     No digital-filter (group-delay) correction is applied to the raw
-    FID -- see :func:`nmrtools.utils.read_bruker_fid`. The ppm axis is
+    FID -- see :func:`opennmr.notebook.utils.read_bruker_fid`. The ppm axis is
     ``(offset + O1 - SR) / SF``, the same referencing as
     :mod:`opennmr.io.bruker`. Each echo window starts at its own exact
     position (see :func:`cpmg_echo_layout`), so a period that is not a
@@ -1782,7 +1711,7 @@ def CPMGprocess(data_path, procno=1, mass=1, fid_name="fid",
     # np.fft's own bin ordering (via fftfreq) is ascending in frequency;
     # build the axis directly from it -- rather than hand-rolling a
     # linspace, which is easy to get silently backwards -- then flip
-    # spectrum and axis together to match nmrtools' descending
+    # spectrum and axis together to match openNMR's descending
     # ppm/Hz convention (as in NMR1dimport).
     dt = 2 * dw * 1e-6  # seconds between successive points of fid_windowed
     # Referenced like every other Bruker spectrum (io.bruker's
@@ -1807,28 +1736,17 @@ def CPMGprocess(data_path, procno=1, mass=1, fid_name="fid",
         imag_spectrum = spectrum.imag
 
     if f1p != 0 or f2p != 0:
-        xlowi = np.argmax(ppm_axis < f1p)
-        xhighi = np.argmax(ppm_axis < f2p)
-        if xlowi > xhighi:
-            xlowi, xhighi = xhighi, xlowi
-        ppm_axis = ppm_axis[xlowi:xhighi]
-        hz_axis = hz_axis[xlowi:xhighi]
-        real_spectrum = real_spectrum[xlowi:xhighi]
-        imag_spectrum = imag_spectrum[xlowi:xhighi]
+        lo, hi = sorted((f1p, f2p))
+        keep = (ppm_axis >= lo) & (ppm_axis <= hi)
+        if not keep.any():
+            raise ValueError(f"No points between {f1p} and {f2p} ppm: the spectrum "
+                             f"covers {ppm_axis.min():.2f} to {ppm_axis.max():.2f} ppm.")
+        ppm_axis, hz_axis = ppm_axis[keep], hz_axis[keep]
+        real_spectrum, imag_spectrum = real_spectrum[keep], imag_spectrum[keep]
 
-    real_spectrum_norm = (
-        (real_spectrum - real_spectrum.min())
-        / (real_spectrum.max() - real_spectrum.min())
-    )
+    real_spectrum_norm = normalise_to_peak(real_spectrum)
     real_spectrum = real_spectrum / mass
-
-    if imag_spectrum.max() != imag_spectrum.min():
-        imag_spectrum_norm = (
-            (imag_spectrum - imag_spectrum.min())
-            / (imag_spectrum.max() - imag_spectrum.min())
-        )
-    else:
-        imag_spectrum_norm = np.zeros_like(imag_spectrum)
+    imag_spectrum_norm = normalise_to_peak(imag_spectrum)
     imag_spectrum = imag_spectrum / mass
 
     return {
@@ -1893,9 +1811,9 @@ def CPMGplot(results, colour='black', xlims='default', xlabel=None,
     A thin, single-spectrum counterpart to :func:`NMR1dplot` that
     plots an existing results dict directly rather than re-importing
     from a Bruker directory, using the same figure/axis styling
-    conventions (:func:`nmrtools.plotting.setup_plotting`,
-    :func:`nmrtools.plotting.apply_tick_style`,
-    :func:`nmrtools.plotting.apply_spine_style`).
+    conventions (:func:`opennmr.notebook.plotting.setup_plotting`,
+    :func:`opennmr.notebook.plotting.apply_tick_style`,
+    :func:`opennmr.notebook.plotting.apply_spine_style`).
 
     Parameters
     ----------
@@ -1920,14 +1838,14 @@ def CPMGplot(results, colour='black', xlims='default', xlabel=None,
         If True (default), plot the normalised spectrum.
 
     font, fontsize : optional
-        Typeface settings, see :func:`nmrtools.plotting.setup_plotting`.
+        Typeface settings, see :func:`opennmr.notebook.plotting.setup_plotting`.
 
     x_unit : {'ppm', 'Hz'}, optional
         Unit used for the x-axis.
 
     output_format : {'', 'manuscript', 'presentation'}, optional
         Predefined figure formatting, see
-        :func:`nmrtools.plotting.setup_plotting`.
+        :func:`opennmr.notebook.plotting.setup_plotting`.
 
     tick_dir, tick_length, tick_width, tick_pad, tick_number : optional
         See :func:`NMR1dplot`.

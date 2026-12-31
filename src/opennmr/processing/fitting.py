@@ -33,6 +33,7 @@ straight into :func:`fit_spectrum` -- ``nmrtools2``'s
 
 from __future__ import annotations
 
+import dataclasses
 import warnings as _warnings
 from functools import lru_cache
 from math import comb
@@ -1470,9 +1471,15 @@ def fit_spectrum(spectrum: NMRSpectrum, peak_defs, fit_regions=None, use_normali
             step = 3 if peak["type"] in ["gaussian", "lorentzian"] else 4
             popt[idx + 2] *= scale
             idx += step
+        popt[-2:] *= scale  # baseline b0, b1
         return popt
 
-    final_popt = popt if use_normalised else rescale_params(popt, scale)
+    final_popt = popt
+    if use_normalised:
+        # Back to the spectrum's own units: amplitudes, baseline and their covariance.
+        final_popt = rescale_params(popt, scale)
+        unit = rescale_params(np.ones_like(popt), scale)[is_free]
+        pcov_free = np.asarray(pcov_free) * np.outer(unit, unit)
 
     return final_popt, pcov_free, is_free, scale, x_ref
 
@@ -1510,42 +1517,69 @@ def evaluate_fit(x, popt, peak_defs, x_ref=None, return_components=False):
     return (y_fit, components) if return_components else y_fit
 
 
-def compute_integrals(x, components):
+def full_line_components(x, evaluate, pad: int = 3):
+    """Simulated site curves on an axis wide enough to hold each whole pattern.
+
+    ``evaluate(axis)`` returns one curve per site on an ascending, evenly
+    spaced ``axis``. It is called on ``x`` (ascending) and on ``x`` extended by
+    ``pad`` times its own length on both sides, so that an area taken from the
+    result does not stop at the edge of the spectrum. Each extended curve is
+    scaled to agree with the curve on ``x`` at its peak (the simulators
+    normalise to the maximum on whatever axis they are given). Lorentzian tails beyond the
+    extended axis are still left out (a small fraction of a per cent).
+    Returns ``(x_extended, curves)``.
     """
-    Integrate each peak component (all but the last entry, which is
-    the baseline) by trapezoidal rule. Returns ``(integrals,
-    integrals_norm)`` where the latter is each integral as a
-    percentage of their sum.
+    x = np.asarray(x, dtype=float)
+    n = x.size
+    step = (x[-1] - x[0]) / (n - 1)
+    extra = step * np.arange(1, pad * n + 1)
+    wide = np.concatenate([x[0] - extra[::-1], x, x[-1] + extra])
+    inside = slice(pad * n, pad * n + n)
+    curves = []
+    for near, far in zip(evaluate(x), evaluate(wide)):
+        near, far = np.asarray(near, dtype=float), np.asarray(far, dtype=float)
+        # Matched at the fitted peak: nearer the edges the two differ for real,
+        # because the curve on ``x`` lacks what is broadened in from outside it.
+        peak = int(np.argmax(np.abs(near)))
+        at_peak = float(far[inside][peak])
+        curves.append(far * (float(near[peak]) / at_peak) if at_peak != 0 else far)
+    return wide, curves
 
-    Integrals are signed, not ``abs()``'d: for an ordinary positive-
-    going absorption peak this makes no difference (the integral is
-    already positive), but a peak fitted with a genuinely negative
-    amplitude -- allowed via ``positive_intensity=False`` or
-    ``allow_negative_intensity=True`` in :func:`fit_spectrum`, e.g. an
-    inversion-recovery slice before the null point, or a difference
-    spectrum -- has a genuinely negative integral, and discarding that
-    sign would corrupt anything computed from it (a relaxation curve
-    fitted to these integrals, for instance, needs the sign to see the
-    magnetisation cross zero). ``integrals_norm`` is only a meaningful
-    "percentage of total" when every integral shares the same sign;
-    with mixed-sign integrals the percentages can exceed 100% or be
-    negative, since the total can be small relative to the individual
-    (partially cancelling) terms -- this is expected, not a bug.
 
-    ``x`` is not assumed to be ascending -- opennmr's Bruker
-    importers store ppm/Hz axes in descending order (see
-    ``opennmr.io.bruker``'s ``_ppm_hz_axis``), and ``np.trapz``
-    silently flips sign under a descending axis. Each component is
-    integrated against ``x`` sorted ascending, so the returned sign
-    reflects the data (peak vs. dip), never the axis direction.
+def compute_integrals(x, components, popt=None, peak_defs=None):
     """
+    Integral of each peak component (all but the last entry, which is
+    the baseline). Returns ``(integrals, integrals_norm)``, the latter
+    being each integral as a percentage of their sum.
 
-    order = np.argsort(x)
-    x_sorted = x[order]
-    integrals = [_trapz(np.asarray(comp)[order], x_sorted) for comp in components[:-1]]
+    With ``popt`` and ``peak_defs`` the integrals are the **analytic
+    area of the whole line**, from the fitted height, width and ``eta``:
+    a Lorentzian or pseudo-Voigt has wings well outside any fit window,
+    and an area cut off at the window depends on the window chosen and
+    on the lineshape. ``x`` and ``components`` are then not used for the
+    values. Without them, the old behaviour: trapezoidal integration of
+    the components over ``x`` (see :func:`window_integrals`).
+
+    Units are intensity times the units of the fitted widths (ppm or
+    Hz). Integrals are signed: an inverted peak has a negative area,
+    which a relaxation fit needs. With mixed signs the percentages can
+    exceed 100 or be negative.
+    """
+    if popt is None or peak_defs is None:
+        integrals = window_integrals(x, components)
+    else:
+        integrals = []
+        idx = 0
+        for peak in peak_defs:
+            step = 3 if peak["type"] in ("gaussian", "lorentzian") else 4
+            eta = popt[idx + 3] if step == 4 else None
+            per_height_and_width, _ = _area_factor(peak["type"], eta)
+            # A multiplet's line weights sum to 1, so J does not enter.
+            integrals.append(float(popt[idx + 2] * popt[idx + 1] * per_height_and_width))
+            idx += step
+
     total = np.sum(integrals)
-
-    if total > 0:
+    if total != 0:
         integrals_norm = [100 * a / total for a in integrals]
     else:
         integrals_norm = [np.nan for _ in integrals]
@@ -1553,27 +1587,48 @@ def compute_integrals(x, components):
     return integrals, integrals_norm
 
 
+def window_integrals(x, components):
+    """Signed trapezoidal area of each peak component (not the baseline,
+    the last entry) over ``x`` only, whichever way ``x`` runs."""
+    order = np.argsort(x)
+    x_sorted = np.asarray(x)[order]
+    return [float(_trapz(np.asarray(comp)[order], x_sorted)) for comp in components[:-1]]
+
+
+def _area_factor(kind, eta=None):
+    """``(k, dk/deta)`` such that a line's area is ``k * height * fwhm``."""
+    gauss = np.sqrt(np.pi / (4.0 * np.log(2.0)))
+    lorentz = np.pi / 2.0
+    if kind == "gaussian":
+        return gauss, 0.0
+    if kind == "lorentzian":
+        return lorentz, 0.0
+    return eta * lorentz + (1.0 - eta) * gauss, lorentz - gauss
+
+
 def compute_integral_errors(popt, pcov, peak_defs, integrals):
     """
-    Estimate the uncertainty in each fitted integral from the
-    amplitude uncertainty only (i.e. treating shift/fwhm/eta as exact
-    -- a reasonable approximation when they are well-determined).
+    1-sigma uncertainty of each analytic peak area, propagated from the
+    fitted width, height and (pseudo-Voigt) ``eta`` **with their
+    covariances**: ``sigma**2 = g.T @ cov @ g``. ``pcov`` is the full
+    matrix (:func:`expand_pcov`); fixed parameters contribute nothing.
+    ``nan`` for a peak of zero height.
     """
-
     errors = []
     idx = 0
-
-    for peak, I in zip(peak_defs, integrals):
-
-        step = 3 if peak["type"] in ["gaussian", "lorentzian"] else 4
-        amp_index = idx + 2
+    for peak, _ in zip(peak_defs, integrals):
+        step = 3 if peak["type"] in ("gaussian", "lorentzian") else 4
+        fwhm, height = popt[idx + 1], popt[idx + 2]
+        eta = popt[idx + 3] if step == 4 else None
+        k, dk = _area_factor(peak["type"], eta)
+        gradient = [k * height, k * fwhm] + ([dk * height * fwhm] if step == 4 else [])
+        where = list(range(idx + 1, idx + step))
+        cov = np.asarray(pcov)[np.ix_(where, where)]
+        g = np.asarray(gradient, dtype=float)
+        variance = float(g @ cov @ g)
+        errors.append(np.nan if height == 0 or not np.isfinite(variance)
+                      else float(np.sqrt(max(variance, 0.0))))
         idx += step
-
-        A = popt[amp_index]
-        sigma_A = np.sqrt(max(pcov[amp_index, amp_index], 0.0))
-
-        errors.append(np.nan if A == 0 else abs(I) * sigma_A / abs(A))
-
     return errors
 
 
@@ -1780,7 +1835,8 @@ def print_fit_report(x, y, popt, pcov, peak_defs, warnings, is_free, components=
     y_fit = np.sum(components, axis=0)
     if metrics is None:
         metrics = fit_quality(y, y_fit, n_params, noise_from=noise_from)
-    integrals, integrals_norm = compute_integrals(x, components)
+    integrals, integrals_norm = compute_integrals(x, components, popt, peak_defs)
+    in_window = window_integrals(x, components)
 
     report = []
 
@@ -1801,7 +1857,8 @@ def print_fit_report(x, y, popt, pcov, peak_defs, warnings, is_free, components=
                 write(f"  {name:<10}= {val:.6f} (fixed)")
             else:
                 write(f"  {name:<10}= {val:.6f} ± {err:.6f}")
-        write(f"  integral (raw) = {integrals[i]:.4f}")
+        write(f"  integral (raw) = {integrals[i]:.4f}  (full line)")
+        write(f"  within x range = {in_window[i]:.4f}")
         write(f"  integral (%)    = {integrals_norm[i]:.2f}")
 
     write("\nFit quality:")
@@ -2010,7 +2067,9 @@ def NMR2D_fit_slices(slices: dict[str, list[NMRSpectrum]], peak_defs, mode: str 
         (useful for a pseudo-2D series where a peak decays into the
         noise).
     normalize : bool, optional
-        Normalise each trace before fitting.
+        Divide each trace by its largest absolute value before fitting.
+        Parameters and areas are then in those units; each result's
+        ``scale`` converts back.
     show_components : bool, optional
         Compute individual fitted peak components (needed for
         integrals, and useful for a future plotting layer to show
@@ -2169,9 +2228,15 @@ def NMR2D_fit_slices(slices: dict[str, list[NMRSpectrum]], peak_defs, mode: str 
             _fit_progress.set_stage(f"{slice_type} {k_slice + 1} of {len(selected)}")
 
         x = trace.axis_values(0, unit=x_unit.lower())
-        y = trace.normalized() if normalize else trace.data
+        # With ``normalize`` everything below (data, bounds, parameters, areas) is in
+        # units of the trace's largest absolute value.
+        trace_scale = (float(np.max(np.abs(trace.data))) or 1.0) if normalize else 1.0
+        work = dataclasses.replace(trace, data=trace.data / trace_scale) if normalize else trace
+        y = work.data
 
         local_peak_defs = [p.copy() for p in peak_defs]
+        # User-given amplitudes are in the spectrum's units.
+        local_peak_defs = [p.copy() for p in peak_defs_in_fit_units(local_peak_defs, trace_scale)]
 
         if seed_mode == "propagate" and previous_converged is not None:
             for peak, seed in zip(local_peak_defs, previous_converged):
@@ -2253,7 +2318,7 @@ def NMR2D_fit_slices(slices: dict[str, list[NMRSpectrum]], peak_defs, mode: str 
         # peak_defs, which would silently ignore that gating.
 
         popt, pcov_free, is_free, scale, x_ref = fit_spectrum(
-            trace, local_peak_defs, fit_regions=fit_regions,
+            work, local_peak_defs, fit_regions=fit_regions,
             use_normalised=normalize, baseline_regions=baseline_regions,
             baseline_sigma=baseline_sigma, baseline_max_iter=baseline_max_iter,
             x_unit=x_unit, baseline=baseline,
@@ -2272,7 +2337,7 @@ def NMR2D_fit_slices(slices: dict[str, list[NMRSpectrum]], peak_defs, mode: str 
 
         y_fit, components = evaluate_fit(x, popt, local_peak_defs, x_ref=x_ref, return_components=True)
 
-        integrals, integrals_norm = compute_integrals(x, components)
+        integrals, integrals_norm = compute_integrals(x, components, popt, local_peak_defs)
         errors = compute_integral_errors(popt, pcov, local_peak_defs, integrals)
 
         mask = build_region_mask(np.asarray(x), fit_regions)
@@ -2293,12 +2358,16 @@ def NMR2D_fit_slices(slices: dict[str, list[NMRSpectrum]], peak_defs, mode: str 
             "shift": slice_info["shift"],
 
             "popt": popt, "pcov": pcov, "is_free": is_free,
-            "scale": scale, "x_ref": x_ref,
+            # popt * scale is in the trace's own units.
+            "scale": trace_scale, "x_ref": x_ref,
 
             "x": x, "y": y, "y_raw": trace.data,
             "y_fit": y_fit, "components": components if show_components else None,
 
             "integrals": integrals, "integral_errors": errors, "integrals_norm": integrals_norm,
+            "integrals_window": window_integrals(
+                x[build_region_mask(np.asarray(x), fit_regions)],
+                [c[build_region_mask(np.asarray(x), fit_regions)] for c in components]),
 
             "fit_quality": metrics,
             "warnings": warnings,

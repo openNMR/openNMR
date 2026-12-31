@@ -55,7 +55,7 @@ from scipy.optimize import least_squares
 
 from .combined_fitting import (_default_bounds, _derived, _fmt, _get, _set, fit_combined,
                                site_parameter_names)
-from .combined_hamiltonian import Site, _broaden_site, _site_sticks, _check_scheme
+from .combined_hamiltonian import Site, _broaden_site, _site_sticks, _check_scheme, full_site_area, full_site_area
 from .fitting import build_region_mask, fit_quality, estimate_fit_noise
 from .utils import _GAMMA_DF
 from ..core import fit_progress as _fit_progress
@@ -782,6 +782,10 @@ def fit_multi(experiments, sites_by_nucleus, scopes=None, amounts=None, vary=Non
         fit = {"sites": fitted_sites, "parameters": parameters, "derived": derived,
                "x": dd["x"], "y": dd["y"], "y_fit": y_fit,
                "site_spectra": {d["label"]: c for d, c in zip(dicts, site_curves)},
+               "site_areas": {d["label"]: full_site_area(
+                   Site.from_dict(d), dd["x"], e["larmor_Hz"], e["mas_Hz"], e["order"],
+                   e["transitions"], dd["beta_r"], dd["n_zcw"], dd["powder_scheme"])
+                   for d in dicts},
                "baseline": dd["baseline"], "mask": dd["mask"], "quality": q, "warnings": [],
                "settings": {"larmor_Hz": e["larmor_Hz"], "mas_Hz": e["mas_Hz"],
                             "order": e["order"], "transitions": e["transitions"],
@@ -965,6 +969,8 @@ def fit_quantities(fit):
             amount, amount_err = q.get("amount", (nan, nan))
             rel = abs(amount_err / amount) if amount and np.isfinite(amount_err) else nan
             area = float(np.trapezoid(c, xs)) if hasattr(np, "trapezoid") else float(np.trapz(c, xs))
+            # The whole pattern where the fit recorded it, not only what is on the axis.
+            area = (fit.get("site_areas") or {}).get(label, area)
             peak = float(c[np.argmax(np.abs(c))]) if c.size else nan
             total = float(np.sum(c))
             q["integral"] = (area, abs(area) * rel)

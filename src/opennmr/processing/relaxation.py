@@ -843,6 +843,24 @@ def describe_uncertainty(from_measurement_errors: bool, dof: int) -> dict:
 
 
 
+def usable_sigma(y_err):
+    """``(sigma, note)`` for weighting a fit with ``y_err``. Entries that
+    are zero, negative or not finite take the median of the usable ones,
+    so one bad value does not silently turn the weighting off. With none
+    usable ``sigma`` is None. ``note`` says what was done, or is None."""
+    if y_err is None:
+        return None, None
+    y_err = np.asarray(y_err, dtype=float)
+    good = np.isfinite(y_err) & (y_err > 0)
+    if good.all():
+        return y_err, None
+    if not good.any():
+        return None, "No usable uncertainties (all zero or not finite): the fit is unweighted."
+    return (np.where(good, y_err, np.median(y_err[good])),
+            f"{int((~good).sum())} of {y_err.size} uncertainties were zero or not finite "
+            "and were replaced by the median of the others.")
+
+
 def fit_relaxation(t, y, model: str = "inversion_recovery", y_err=None, p0=None,
                     bounds=None, fixed=None, maxfev=None, custom_model: dict | None = None) -> dict:
     """
@@ -947,7 +965,14 @@ def fit_relaxation(t, y, model: str = "inversion_recovery", y_err=None, p0=None,
         full.update(zip(free_names, _from_log_space(free_vals, log_free)))
         return func(t, *[full[p] for p in param_names])
 
-    sigma = y_err if (y_err is not None and np.all(np.isfinite(y_err)) and np.all(y_err > 0)) else None
+    if not (np.all(np.isfinite(t)) and np.all(np.isfinite(y))):
+        bad = np.flatnonzero(~(np.isfinite(t) & np.isfinite(y)))
+        raise ValueError(f"Delay or intensity is not a number at point(s) "
+                         f"{', '.join(str(i + 1) for i in bad)} (sorted by delay): "
+                         "remove them before fitting.")
+    sigma, weight_note = usable_sigma(y_err)
+    if weight_note:
+        _warnings.warn(weight_note, UserWarning, stacklevel=2)
 
     # x_scale="jac": without it, curve_fit's default parameter scaling
     # (fine for e.g. M0~1-10 alongside T1/T2~0.01-10 s) badly
@@ -1008,6 +1033,7 @@ def fit_relaxation(t, y, model: str = "inversion_recovery", y_err=None, p0=None,
         # and removes a whole class of "works for named models only".
         "spec": spec,
         "t": t, "y": y, "y_err": y_err, "y_fit": y_fit,
+        "weighted": sigma is not None, "warnings": [weight_note] if weight_note else [],
         "uncertainty": describe_uncertainty(sigma is not None, dof),
         "fit_quality": {"rmse": rmse, "chi2": chi2, "reduced_chi2": red_chi2,
                          "r_squared": r_squared, "dof": dof, "n_points": int(len(y)),
@@ -1217,8 +1243,13 @@ def fit_relaxation_global(datasets, model: str = "exponential_decay", shared=(),
     lengths = [len(d["t"]) for d in prepared]
     x_concat = np.concatenate([d["t"] for d in prepared])
     y_concat = np.concatenate([d["y"] for d in prepared])
-    errs = [d.get("y_err") for d in prepared]
-    if all(e is not None and np.all(np.isfinite(e)) and np.all(e > 0) for e in errs):
+    errs = []
+    for d in prepared:
+        sigma_d, note = usable_sigma(d.get("y_err"))
+        if note:
+            _warnings.warn(f"{d.get('label', 'Series')}: {note}", UserWarning, stacklevel=2)
+        errs.append(sigma_d)
+    if all(e is not None for e in errs):
         sigma_concat = np.concatenate(errs)
     else:
         sigma_concat = None
@@ -2686,18 +2717,19 @@ def NMR2D_fit_relaxation(fits, model: str = "inversion_recovery", vdlist=None,
                 errs = [fit.get("integral_errors", [None])[peak_i]
                         if len(fit.get("integral_errors", [])) > peak_i else None
                         for fit in fits]
-            if all(e is not None and np.isfinite(e) for e in errs):
+            # A missing (nan) or zero error is left for fit_relaxation to
+            # substitute and report; it must not switch weighting off.
+            if all(e is not None for e in errs):
                 # A fit to (near) noise-free data gives errors that are only
                 # rounding, differing by orders of magnitude: as weights
                 # they would let one point decide the curve.
                 heights = np.abs(y[np.isfinite(y)])
                 floor = 1e-6 * heights.max() if heights.size else 0.0
-                y_err = np.maximum(np.array(errs, dtype=float)[order], floor)
+                errs = np.array(errs, dtype=float)[order]
+                y_err = np.where(errs > 0, np.maximum(errs, floor), errs)
 
         keep, note = inversion_exclusion(fits, peak_i, model, custom_model)
         valid = np.isfinite(y) & keep[order]
-        if y_err is not None:
-            valid &= np.isfinite(y_err)
 
         fit_result = fit_relaxation(t_peak[valid], y[valid], model=model,
                                      y_err=None if y_err is None else y_err[valid],
@@ -2709,7 +2741,7 @@ def NMR2D_fit_relaxation(fits, model: str = "inversion_recovery", vdlist=None,
         label = (peak_labels[peak_i] if peak_labels is not None and peak_i < len(peak_labels)
                  else _default_peak_label(fits, peak_i, value_source))
         fit_result["peak_label"] = label
-        fit_result["warnings"] = [note] if note else []
+        fit_result["warnings"] = fit_result.get("warnings", []) + ([note] if note else [])
         if note:
             _warnings.warn(f"{label}: {note}", UserWarning, stacklevel=2)
         results.append(fit_result)

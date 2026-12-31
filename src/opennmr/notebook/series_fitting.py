@@ -70,6 +70,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..processing.fitting import full_line_components
+
 # numpy 2 renamed trapz; keep older installs working.
 _trapezoid = getattr(np, "trapezoid", None) or np.trapz
 
@@ -112,19 +114,39 @@ def model_components(kind: str, fit: dict, x=None):
         return labels, xs, comps
 
     xs = np.sort(np.asarray(fit["x"] if x is None else x, dtype=float))
+    base = np.sort(np.asarray(fit["x"], dtype=float)) if "x" in fit else xs
     info = fit["info"]
     labels = list(info.get("labels") or [f"Site {k + 1}" for k in range(info["n_sites"])])
     if kind == "csa":
         from .csa_fitting import evaluate_csa_fit
-        _total, comps = evaluate_csa_fit(xs, fit["popt"], info, return_components=True)
+
+        def evaluate(axis):
+            return evaluate_csa_fit(axis, fit["popt"], info, return_components=True)[1][:len(labels)]
     elif kind == "czjzek":
         from .czjzek import evaluate_czjzek_fit
-        _total, comps = evaluate_czjzek_fit(xs, fit["popt"], info)
+
+        def evaluate(axis):
+            return evaluate_czjzek_fit(axis, fit["popt"], info)[1][:len(labels)]   # last is the baseline
     else:
         from .quadrupolar_fitting import evaluate_quad_fit
-        _total, comps = evaluate_quad_fit(xs, fit["popt"], info, return_components=True)
-    comps = [np.asarray(c, dtype=float) for c in comps[:len(labels)]]   # last is the baseline
-    return labels, xs, comps
+
+        def evaluate(axis):
+            return evaluate_quad_fit(axis, fit["popt"], info, return_components=True)[1][:len(labels)]
+    # Wider than the spectrum, so that areas taken from these curves are full ones.
+    wide, comps = full_line_components(base, evaluate)
+    if x is not None:
+        comps = [np.interp(xs, wide, c) for c in comps]
+        return labels, xs, comps
+    return labels, wide, comps
+
+
+def reference_areas(kind: str, fit: dict):
+    """Full site areas a "combined" fit recorded, for ``fit_series_with_lineshapes(
+    areas=...)``; None for the other kinds, whose curves from
+    :func:`model_components` already cover the whole pattern."""
+    if kind != "combined" or not fit.get("site_areas"):
+        return None
+    return [fit["site_areas"][label] for label in fit["site_spectra"]]
 
 
 def _region_mask(x, fit_regions):
@@ -164,7 +186,7 @@ def _nonnegative_coefficients(design, y, n_sites):
 def fit_series_with_lineshapes(spectrum, x_components, components, labels=None, rows=None,
                                fit_regions=None, baseline: str = "linear",
                                kind: str = "model", reference_row: int | None = None,
-                               non_negative: bool = False):
+                               non_negative: bool = False, areas=None):
     """Fit every slice as a linear combination of fixed site lineshapes.
 
     Parameters
@@ -180,6 +202,8 @@ def fit_series_with_lineshapes(spectrum, x_components, components, labels=None, 
         (use the one the reference fit used). Default the whole axis.
     baseline : "linear" (default; offset and slope, per slice),
         "constant" or "none".
+    areas : full area of each site's reference curve, if it is known to be
+        larger than the area under ``components`` (see reference_areas).
     non_negative : amplitudes are constrained to be >= 0 (NNLS; the baseline stays free in
         sign). Without it a weak or vanished site (e.g. the bulk peak at high b) can come back
         with a negative amplitude. The quoted errors are the unconstrained ones, which are
@@ -205,7 +229,8 @@ def fit_series_with_lineshapes(spectrum, x_components, components, labels=None, 
     # a relative amplitude into an area.
     # Signed: an inverted reference slice (early in inversion recovery)
     # has negative site curves, and the area must keep that sign.
-    areas = np.array([float(_trapezoid(c, xc)) for c in comps])
+    areas = np.array([float(_trapezoid(c, xc)) for c in comps] if areas is None else areas,
+                     dtype=float)
     # Each site's height on the reference (the value at its largest |value|,
     # so the sign of an inverted reference is kept): what turns a relative
     # amplitude into a peak height in the spectrum's own units.

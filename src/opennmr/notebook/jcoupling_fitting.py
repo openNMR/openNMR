@@ -1,9 +1,9 @@
 """
 Fit first-order J-coupled multiplets to experimental 1D NMR spectra,
-using the multiplet simulator in :mod:`nmrtools.simulations`
-(:func:`nmrtools.simulations.jcoupled_spectrum`) as the fit model and
+using the multiplet simulator in :mod:`opennmr.notebook.simulations`
+(:func:`opennmr.notebook.simulations.jcoupled_spectrum`) as the fit model and
 the shared baseline/region-masking machinery from
-:mod:`nmrtools.fitting`.
+:mod:`opennmr.notebook.fitting`.
 
 Workflow
 --------
@@ -13,8 +13,8 @@ Workflow
 
 or, end-to-end, :func:`NMRJCouplingFitWorkflow`.
 
-Like :mod:`nmrtools.csa_fitting`, and unlike the closed-form Gaussian/
-Lorentzian/pseudo-Voigt peaks in :mod:`nmrtools.fitting`, a J-coupled
+Like :mod:`opennmr.notebook.csa_fitting`, and unlike the closed-form Gaussian/
+Lorentzian/pseudo-Voigt peaks in :mod:`opennmr.notebook.fitting`, a J-coupled
 multiplet is only defined here via a stick pattern (built from the
 coupling topology + current J values) convolved with a broadening
 kernel -- see :func:`jcoupling_site_lineshape`. Every fit iteration
@@ -28,7 +28,7 @@ For each chemical site you supply a fixed *coupling topology* -- which
 partner nuclide(s) it's coupled to and how many equivalent nuclei of
 each (``nuclide``, ``n``) -- plus a starting guess for each group's J
 (Hz). The topology (``nuclide``, ``n``, and the partner's spin/natural
-abundance, looked up from :func:`nmrtools.utils.find_isotope_info`
+abundance, looked up from :func:`opennmr.notebook.utils.find_isotope_info`
 unless overridden) is chemical/structural information and is always
 held fixed; only the *continuous* parameters -- each group's J (Hz),
 the site's chemical shift, linewidth, and amplitude -- are fitted.
@@ -36,7 +36,7 @@ This mirrors how a real multiplet analysis works: you already know
 (from the molecule) that a CH is coupled to, say, 2 equivalent 1H and
 1 31P; what you're fitting is *how big* each of those couplings is.
 
-Because :func:`nmrtools.simulations.spin_multiplet_pattern` places
+Because :func:`opennmr.notebook.simulations.spin_multiplet_pattern` places
 lines at frequency offsets that are symmetric about zero (``m*J`` for
 ``m`` running symmetrically over ``-n*I ... +n*I``), a first-order
 multiplet is identical for ``+J`` and ``-J`` -- the *sign* of J is not
@@ -76,7 +76,7 @@ Note on cost and identifiability: each additional coupling group adds
 another set of stick positions (the pattern grows combinatorially with
 the number of groups and their ``n``), and overlapping multiplets from
 different sites make amplitude/J parameters correlated, the same way
-overlapping CSA sites do in :mod:`nmrtools.csa_fitting`. Good initial J
+overlapping CSA sites do in :mod:`opennmr.notebook.csa_fitting`. Good initial J
 guesses (read off the peak spacing by eye first) matter a lot here,
 more than for a CSA fit, since a multiplet pattern can alias onto a
 similar-looking pattern at a very different J if the optimiser starts
@@ -98,6 +98,7 @@ from .utils import find_gamma, NUC_label, find_isotope_info
 from .plotting import setup_plotting, apply_tick_style, apply_spine_style, save_figure
 from .one_d import NMR1dimport
 from .fitting import build_region_mask, estimate_baseline_robust, fit_quality, expand_pcov
+from ..processing.fitting import _area_factor
 from .simulations import jcoupled_spectrum, combine_jcouplings, multiplet_lineshape  # noqa: F401
 from ..core import fit_progress as _fit_progress
 
@@ -115,7 +116,7 @@ def _resolve_group_topology(group):
     """
     Turn one coupling-group dict from ``p0`` into its fixed structural
     metadata (nuclide, n, spin, abundance) -- looked up via
-    :func:`nmrtools.utils.find_isotope_info` unless ``spin``/
+    :func:`opennmr.notebook.utils.find_isotope_info` unless ``spin``/
     ``abundance`` are given explicitly on the group -- plus an optional
     ``bond_label`` (e.g. ``"3J(F-H)"``) carried through unchanged for
     :func:`jcoupling_chemist_notation`.
@@ -181,7 +182,7 @@ def _normalise_jcoupling_sites(p0):
                 f"p0[{i}] (label={site.get('label')!r}) has an empty "
                 f"'couplings' list – for an uncoupled singlet, this "
                 f"module has nothing to do; use ordinary peak fitting "
-                f"(nmrtools.fitting.fit_spectrum) instead."
+                f"(opennmr.notebook.fitting.fit_spectrum) instead."
             )
         sites.append(site)
         labels.append(site.get("label", f"Site {i + 1}"))
@@ -226,7 +227,7 @@ def jcoupling_site_lineshape(x_ppm_sorted, center_ppm, J_values, fwhm, larmor_Hz
     :func:`build_jcoupling_model` sums (scaled by amplitude) across sites.
 
     Every line is an exact closed-form profile at its own position
-    (:func:`nmrtools.simulations.multiplet_lineshape`), so the points
+    (:func:`opennmr.notebook.simulations.multiplet_lineshape`), so the points
     ``x_ppm_sorted`` need not be sorted, evenly spaced or contiguous,
     and the result at a given ppm does not depend on which other points
     are evaluated. That makes "amplitude" mean the same thing wherever
@@ -253,12 +254,41 @@ def jcoupling_site_lineshape(x_ppm_sorted, center_ppm, J_values, fwhm, larmor_Hz
         returned by :func:`_normalise_jcoupling_sites` (``nuclide``,
         ``n``, ``spin``, ``abundance`` per group).
     lineshape, eta, intensity_threshold :
-        See :func:`nmrtools.simulations.jcoupled_spectrum`.
+        See :func:`opennmr.notebook.simulations.jcoupled_spectrum`.
 
     Returns
     -------
     ndarray, same shape as ``x_ppm_sorted``.
     """
+    sticks, weights, height = _jcoupling_sticks(center_ppm, J_values, fwhm, larmor_Hz,
+                                                topology, lineshape, eta, intensity_threshold)
+    shape = multiplet_lineshape(x_ppm_sorted, sticks, weights, fwhm, lineshape=lineshape,
+                                eta=eta, normalise="peak")
+    return shape / height if height > 0 else shape
+
+
+def jcoupling_full_areas(popt, fit_info):
+    """Each site's area over its whole multiplet (not only the fitted window),
+    in intensity x ppm, from the closed-form line areas."""
+    areas = []
+    for (start, end), topology in zip(fit_info["site_slices"], fit_info["topologies"]):
+        block = popt[start:end]
+        n_groups = len(topology)
+        fwhm, amplitude = block[1 + n_groups], block[2 + n_groups]
+        lineshape, eta = fit_info["lineshape"], fit_info.get("eta", 0.0)
+        _sticks, weights, height = _jcoupling_sticks(
+            block[0], block[1:1 + n_groups], fwhm, fit_info["larmor_Hz"], topology,
+            lineshape, eta, fit_info.get("intensity_threshold", 1e-8))
+        kind = str(lineshape).lower().replace("-", "_")
+        kind = "pseudo_voigt" if kind == "pv" else kind
+        line = _area_factor(kind, float(np.clip(eta, 0.0, 1.0)))[0] * fwhm  # one line of height 1
+        areas.append(float(amplitude * np.sum(weights) * line / height) if height > 0 else 0.0)
+    return areas
+
+
+def _jcoupling_sticks(center_ppm, J_values, fwhm, larmor_Hz, topology, lineshape, eta,
+                      intensity_threshold):
+    """Line positions, weights and the tallest point of one site's multiplet."""
     couplings = [
         ({"nuclide": group["nuclide"], "n": group["n"], "J_Hz": J, "all_isotopes": True}
          if group.get("all_isotopes") else
@@ -271,9 +301,7 @@ def jcoupling_site_lineshape(x_ppm_sorted, center_ppm, J_values, fwhm, larmor_Hz
     at_sticks = multiplet_lineshape(sticks, sticks, weights, fwhm, lineshape=lineshape,
                                     eta=eta, normalise="peak")
     height = float(np.max(at_sticks)) if at_sticks.size else 0.0
-    shape = multiplet_lineshape(x_ppm_sorted, sticks, weights, fwhm, lineshape=lineshape,
-                                eta=eta, normalise="peak")
-    return shape / height if height > 0 else shape
+    return sticks, weights, height
 
 
 def build_jcoupling_model(x_ppm_sorted, params, site_slices, topologies, larmor_Hz,
@@ -390,7 +418,7 @@ def build_jcoupling_bounds(sites, topologies, positive_intensity=True,
     (see the module docstring for why -- sign is not identifiable from
     a first-order multiplet); ``fwhm`` bounded ``(1e-6, inf)``;
     ``amplitude`` bounded ``(0, inf)`` unless negative intensities are
-    allowed (mirrors :func:`nmrtools.fitting.build_bounds`). Override
+    allowed (mirrors :func:`opennmr.notebook.fitting.build_bounds`). Override
     per site via ``site["bounds"]`` (keys "center_ppm"/"fwhm"/
     "amplitude") or per group via ``group["bounds_J"]``.
     """
@@ -496,7 +524,7 @@ def fit_jcoupling_spectrum(results, p0, larmor_Hz=None, lineshape="lorentzian", 
     Fit one or more J-coupled multiplet sites to an experimental 1D
     spectrum by nonlinear least squares.
 
-    Mirrors :func:`nmrtools.csa_fitting.fit_csa_spectrum`'s workflow: a
+    Mirrors :func:`opennmr.notebook.csa_fitting.fit_csa_spectrum`'s workflow: a
     robust linear baseline is estimated once and held fixed, the
     spectrum is always optimised on a scale normalised to its maximum
     absolute intensity (for numerical conditioning -- everything
@@ -507,7 +535,7 @@ def fit_jcoupling_spectrum(results, p0, larmor_Hz=None, lineshape="lorentzian", 
     Parameters
     ----------
     results : dict
-        Output of :func:`nmrtools.one_d.NMR1dimport`.
+        Output of :func:`opennmr.notebook.one_d.NMR1dimport`.
     p0 : dict or list of dict
         Initial guess -- one site, or a list of them. See the module
         docstring and :func:`_normalise_jcoupling_sites`.
@@ -526,15 +554,15 @@ def fit_jcoupling_spectrum(results, p0, larmor_Hz=None, lineshape="lorentzian", 
         ``[(xmin, xmax), ...]`` in ppm. If None, the complete spectrum
         is fitted.
     use_normalised : bool, optional
-        Kept for API symmetry with :func:`nmrtools.fitting.fit_spectrum`;
+        Kept for API symmetry with :func:`opennmr.notebook.fitting.fit_spectrum`;
         the optimiser always works on the max-abs-normalised scale
-        internally (see :func:`nmrtools.csa_fitting.fit_csa_spectrum`
+        internally (see :func:`opennmr.notebook.csa_fitting.fit_csa_spectrum`
         for why) and everything returned is in raw units regardless.
     baseline_regions, baseline_sigma, baseline_max_iter :
-        See :func:`nmrtools.fitting.estimate_baseline_robust`. The
+        See :func:`opennmr.notebook.fitting.estimate_baseline_robust`. The
         baseline is estimated once, globally, and shared by all sites.
     positive_intensity, allow_negative_intensity : bool, optional
-        See :func:`nmrtools.fitting.fit_spectrum`. Applies to every
+        See :func:`opennmr.notebook.fitting.fit_spectrum`. Applies to every
         site's amplitude.
     intensity_threshold : float, optional
         Forwarded to :func:`jcoupling_site_lineshape` -- drops
@@ -548,7 +576,7 @@ def fit_jcoupling_spectrum(results, p0, larmor_Hz=None, lineshape="lorentzian", 
         blocks in site order, followed by ``(b0, b1)``.
     pcov_free : ndarray
         Covariance of the free parameters only -- expand with
-        :func:`nmrtools.fitting.expand_pcov`. In raw units, like
+        :func:`opennmr.notebook.fitting.expand_pcov`. In raw units, like
         ``popt``.
     is_free : ndarray(bool)
     scale : float
@@ -852,9 +880,7 @@ def print_jcoupling_fit_report(x, y, popt, pcov, is_free, fit_info, warnings=Non
     y_fit, components = evaluate_jcoupling_fit(x, popt, fit_info, return_components=True)
     metrics = fit_quality(y, y_fit, len(popt), noise_from=noise_from)
 
-    order = np.argsort(x)
-    x_sorted = x[order]
-    integrals = [_trapz(np.asarray(c)[order], x_sorted) for c in components[:-1]]
+    integrals = jcoupling_full_areas(popt, fit_info)
     total = np.sum(integrals)
     integrals_norm = [100 * a / total for a in integrals] if total != 0 else [np.nan] * len(integrals)
 
@@ -929,7 +955,7 @@ def NMR1dplot_with_jcoupling_fit(results, popt, fit_info, fit_regions=None,
                                   save_fig=False, fig_name='nmr_jcoupling_fit_plot', save_format='png'):
     """
     Plot a 1D spectrum together with its fitted (possibly multi-site)
-    J-coupling model. See :func:`nmrtools.csa_fitting.NMR1dplot_with_csa_fit`
+    J-coupling model. See :func:`opennmr.notebook.csa_fitting.NMR1dplot_with_csa_fit`
     for the (near-identical) parameter conventions this mirrors.
 
     Returns
@@ -1038,12 +1064,12 @@ def NMRJCouplingFitWorkflow(datapath, p0, procno=1, larmor_Hz=None,
     Fit one or more J-coupled multiplet sites to a processed 1D
     Bruker spectrum.
 
-    The J-coupling analogue of :func:`nmrtools.csa_fitting.NMRCSAFitWorkflow`
-    / :func:`nmrtools.fitting.NMRFitWorkflow`: imports the spectrum,
+    The J-coupling analogue of :func:`opennmr.notebook.csa_fitting.NMRCSAFitWorkflow`
+    / :func:`opennmr.notebook.fitting.NMRFitWorkflow`: imports the spectrum,
     fits each site's chemical shift, per-group J values, linewidth and
     amplitude (plus a shared fixed linear baseline) by nonlinear least
     squares against the multiplet simulation in
-    :mod:`nmrtools.simulations`, and optionally plots and reports the
+    :mod:`opennmr.notebook.simulations`, and optionally plots and reports the
     result.
 
     Parameters

@@ -52,3 +52,10 @@ Claude outputs/
 /.release-venv/
 opennmr_src.zip
 _to_delete/
+
+# Scratch and output files
+/.w_test
+/toy.cif
+/simulations/
+/pnmr_simulation/
+/states/

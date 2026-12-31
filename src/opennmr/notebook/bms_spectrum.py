@@ -5,7 +5,7 @@ bms_spectrum.py
 User-facing entry point for the Bulk Magnetic Susceptibility (BMS) shift
 calculator (the ``bms`` sub-package: geometry/demag/shift/simulate/main/
 mas_sidebands/spectrum), packaged to match the calling convention already
-used by the other two spectrum producers in nmrtools:
+used by the other two spectrum producers in opennmr.notebook:
 
     NMR1dimport(...)            -> results               (one_d.py, experimental)
     generate_spectrum_dict(...) -> (spectrum_dict, table) (pnmr_simulator.py, CIF-predicted)
@@ -89,7 +89,7 @@ def generate_bms_spectrum_dict(
     """
     Run the full particle-packing -> demagnetizing-field -> BMS-shift ->
     MAS-sideband-broadened-spectrum pipeline, and package the result as
-    a standard nmrtools spectrum_dict.
+    a standard opennmr.notebook spectrum_dict.
 
     Parameters
     ----------

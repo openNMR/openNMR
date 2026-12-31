@@ -29,7 +29,7 @@ from ..core.registry import find_gamma, NUC_label
 from ..core.spectrum import NMRSpectrum
 from ..processing.slicing import get_trace
 from .style import (setup_plotting, get_stack_colormap, get_contour_cmap, downsample_2d, save_figure,
-                    draw_positive_contours, resolve_contour_colouring)
+                    draw_positive_contours, resolve_contour_colouring, installed_font)
 
 
 # Absolute ceiling on how many points are handed to matplotlib's
@@ -435,7 +435,7 @@ def _draw_traces_panel(ax, divider, entries, *, axis_kind,
             # the left-hand end of a real row is rarely flat.
             panel.text(0.015, baseline + 0.45 * slot, str(label), color=colour,
                        transform=panel.get_yaxis_transform(which="grid"),
-                       fontname=font, fontsize=fontsize - 2, va="bottom", ha="left",
+                       fontname=installed_font(font), fontsize=fontsize - 2, va="bottom", ha="left",
                        clip_on=False)
 
         # Same weight as the trace the marker is paired with, rather

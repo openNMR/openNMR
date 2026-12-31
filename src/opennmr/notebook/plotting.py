@@ -39,6 +39,7 @@ import os
 import re
 import numpy as np
 import matplotlib.pyplot as plt
+from ..plotting.style import installed_font
 import matplotlib.colors as cl
 from matplotlib import cm
 from matplotlib.ticker import MaxNLocator
@@ -51,7 +52,7 @@ from ..plotting.style import readable_cmap
 from ..plotting.labels import safe_label
 from ..plotting.accessibility import is_qualitative, ordered_qualitative_colours
 
-# Output formats every save-capable plotting function in nmrtools
+# Output formats every save-capable plotting function in opennmr.notebook
 # accepts for its ``save_format`` argument.
 VALID_SAVE_FORMATS = ('png', 'pdf', 'svg')
 
@@ -64,7 +65,7 @@ def apply_tick_style(ax, direction='in', length=4.0, width=1.0, pad=4.0,
                       num_ticks=None, axis='both', minor=True):
     """
     Apply consistent tick styling to an axis -- the single place every
-    plotting function in nmrtools goes for tick direction, size, and
+    plotting function in opennmr.notebook goes for tick direction, size, and
     (optionally) an explicit target tick count.
 
     Parameters
@@ -116,7 +117,7 @@ def apply_tick_style(ax, direction='in', length=4.0, width=1.0, pad=4.0,
 
 
 def apply_spine_style(ax, top=False, right=False, bottom=True, left=True):
-    """Show/hide individual axis spines. Defaults match nmrtools' usual
+    """Show/hide individual axis spines. Defaults match openNMR's usual
     "open" plot style (top and right hidden)."""
     ax.spines['top'].set_visible(top)
     ax.spines['right'].set_visible(right)
@@ -132,7 +133,7 @@ def apply_spine_style(ax, top=False, right=False, bottom=True, left=True):
 def setup_plotting(font='Arial', fontsize=12, pl_width=3.375, pl_height=3.375,
                     output_format=''):
     """
-    Apply the shared nmrtools matplotlib style and resolve figure
+    Apply the shared opennmr.notebook matplotlib style and resolve figure
     dimensions.
 
     Parameters
@@ -170,6 +171,7 @@ def setup_plotting(font='Arial', fontsize=12, pl_width=3.375, pl_height=3.375,
     lw = pl_width / 3.375
     ticklen = lw * 5
 
+    font = installed_font(font)
     plt.rcParams['font.sans-serif'] = [font, 'DejaVu Sans', 'Bitstream Vera Sans', 'Arial', 'Helvetica', 'sans-serif']
 
     plt.rcParams['mathtext.fontset'] = 'custom'
@@ -307,7 +309,7 @@ def get_contour_cmap(name):
 
 def save_figure(fig, fig_name='nmr_plot', save_format='png', dpi=300):
     """
-    Save a figure using nmrtools' shared save convention -- the single
+    Save a figure using openNMR's shared save convention -- the single
     place every plotting function in the package goes to write out a
     ``fig_name`` with a chosen (or default) format.
 
@@ -467,7 +469,7 @@ def plot_spectrum_dict(spectrum_dict, ax=None, axis="ppm", channel="real",
     offset   : constant added to y after selecting the channel/normalisation
                (e.g. to stack several plot_spectrum_dict calls on one Axes)
     """
-    plt.rcParams['font.family'] = font
+    plt.rcParams['font.family'] = installed_font(font)
 
     x_key = "x_ppm" if axis == "ppm" else "x_Hz"
     prefix = "normalised_" if normalised else ""
@@ -524,7 +526,7 @@ def plot_comparison(simulated_dict, experimental_dict, ax=None, axis="ppm",
              normalised=True plots the simulated trace 0.2 above the
              experimental one).
     """
-    plt.rcParams['font.family'] = font
+    plt.rcParams['font.family'] = installed_font(font)
 
     if ax is None:
         fig, ax = plt.subplots(figsize=(pl_width, pl_height))
@@ -571,7 +573,7 @@ def plot_stacked_spectra(spectra, labels=None, offset_step=0.2, colours=None,
     several experimental ones (or several simulated candidate models) at
     once.
     """
-    plt.rcParams['font.family'] = font
+    plt.rcParams['font.family'] = installed_font(font)
 
     if ax is None:
         fig, ax = plt.subplots(figsize=(pl_width, pl_height))
@@ -649,7 +651,7 @@ def plot_quadrupolar_orders(comparison, nuclide="", components=None, show_differ
     """
     from ..plotting.accessibility import ordered_qualitative_colours
     if font:
-        plt.rcParams['font.family'] = font
+        plt.rcParams['font.family'] = installed_font(font)
     palette = ordered_qualitative_colours("okabe_ito")
     orders = [o for o in ("first", "second", "exact") if o in comparison]
     if not orders:

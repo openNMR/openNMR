@@ -1,10 +1,10 @@
 """
-nmrtools
+opennmr.notebook
 ========
 
 Tools for importing, plotting, and fitting Bruker NMR data (1D and 2D).
 
-    from nmrtools import (
+    from opennmr.notebook import (
         NMR1dimport, NMR1dplot, VOCSSum, apply_VOCS,
         NMR2dimport, NMR2Dplotter, NMR2d_get_trace, NMR2D_get_slices,
         NMR2D_multi_plot, NMR2D_overlay_plot,
@@ -184,7 +184,7 @@ from .state import save_state, load_state, describe_state, saved_fit_models
 from .combined_hamiltonian import (
     Site, simulate_combined, combined_axis_limits, combined_to_python, copy_interactions,
     site_transition_frequencies, plot_combined, sites_to_json, sites_from_json,
-    resolve_links,
+    resolve_links, full_site_area,
 )
 from . import isotopes
 from .isotopes import frequency_ratio, to_observed_ppm, isotope_partners, partner_factors
@@ -278,7 +278,7 @@ from .csa_fitting import (
 # A CSA / quadrupolar / Solid-state NMR fit of one slice, applied to
 # every slice of a pseudo-2D series (T1, T2...) -- see series_fitting.
 from .series_fitting import (
-    model_components, fit_series_with_lineshapes, series_fit_report,
+    model_components, fit_series_with_lineshapes, series_fit_report, reference_areas,
 )
 
 from .csa_relaxation import (
@@ -333,14 +333,14 @@ from .multiplet_analysis import (
 from .jcoupling_fitting import (
     jcoupling_site_lineshape, build_jcoupling_model, initialise_jcoupling_params, build_jcoupling_bounds,
     fit_jcoupling_spectrum, evaluate_jcoupling_fit, print_jcoupling_fit_report, NMR1dplot_with_jcoupling_fit,
-    NMRJCouplingFitWorkflow, jcoupling_chemist_notation,
+    NMRJCouplingFitWorkflow, jcoupling_chemist_notation, jcoupling_full_areas,
 )
 
 # NOTE: compute_BF1_SFO1, plot_spectrum_dict and plot_comparison used to be
 # imported from here -- they now live in .utils / .plotting (single copy,
 # shared with the BMS pipeline below) and are imported from there, above.
 # pnmr_simulator.py still re-exports them itself for anyone importing
-# `from nmrtools.pnmr_simulator import ...` directly, but nmr.compute_BF1_SFO1
+# `from opennmr.notebook.pnmr_simulator import ...` directly, but nmr.compute_BF1_SFO1
 # etc. below now resolve to the .utils/.plotting names, not pnmr_simulator's
 # re-export -- same object either way, just naming the canonical source here.
 
@@ -491,7 +491,7 @@ __all__ = [
     "dft_structure", "plot_dft_structure",
     "dft_calibration", "fit_calibration", "reference_point", "plot_calibration",
     "paramagnetic_nmr", "pseudocontact", "lanthanides", "bond_pathways",
-    "isotopes", "resolve_links", "frequency_ratio", "to_observed_ppm", "isotope_partners",
+    "isotopes", "resolve_links", "full_site_area", "frequency_ratio", "to_observed_ppm", "isotope_partners",
     "partner_factors",
     "plot_correlation_matrix", "fit_correlation", "correlation_of", "multi_fit_correlation",
     "fit_relaxation", "print_relaxation_report",
@@ -541,6 +541,8 @@ __all__ = [
     # csa_fitting
     "csa_model_full", "build_csa_model", "fit_csa_spectrum", "evaluate_csa_fit",
     "print_csa_fit_report", "NMR1dplot_with_csa_fit", "NMRCSAFitWorkflow",
+    # series_fitting
+    "model_components", "fit_series_with_lineshapes", "series_fit_report", "reference_areas",
     # csa_relaxation
     "compute_csa_integrals", "compute_csa_integral_errors",
     "NMR2D_fit_csa_slices", "NMR2D_csa_relaxation_workflow",
@@ -587,7 +589,7 @@ __all__ = [
     # jcoupling_fitting
     "jcoupling_site_lineshape", "build_jcoupling_model", "initialise_jcoupling_params", "build_jcoupling_bounds",
     "fit_jcoupling_spectrum", "evaluate_jcoupling_fit", "print_jcoupling_fit_report", "NMR1dplot_with_jcoupling_fit",
-    "NMRJCouplingFitWorkflow", "jcoupling_chemist_notation",
+    "NMRJCouplingFitWorkflow", "jcoupling_chemist_notation", "jcoupling_full_areas",
     # notes
     "experiment_notes", "set_experiment_notes", "notes_location", "notes_first_line",
     "get_sample_info", "set_sample_info", "sample_info_location", "copy_sample_info",

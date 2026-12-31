@@ -3,8 +3,8 @@ pnmr_fit.py
 ===========
 
 Fit an experimental 1D spectrum against the environments predicted for a
-proposed CIF, using nmrtools.pnmr_simulator for the shift prediction and
-nmrtools.fitting for the actual nonlinear least-squares fit.
+proposed CIF, using opennmr.notebook.pnmr_simulator for the shift prediction and
+opennmr.notebook.fitting for the actual nonlinear least-squares fit.
 
 This module does NOT reimplement peak fitting: every peak is fitted with
 fitting.fit_spectrum, using the standard Gaussian/Lorentzian/pseudo-Voigt
@@ -830,7 +830,7 @@ def _fit_peak_defs(results: Dict, peak_defs: List[dict], kept: pd.DataFrame,
     x_fit = np.asarray(x_full)[mask]
 
     y_model, components = evaluate_fit(x_fit, popt, peak_defs, x_ref=x_ref, return_components=True)
-    integrals, integrals_norm = compute_integrals(x_fit, components)
+    integrals, integrals_norm = compute_integrals(x_fit, components, popt, peak_defs)
     integral_errors = compute_integral_errors(popt, pcov, peak_defs, integrals)
 
     environment_report = split_integrals_by_environment(

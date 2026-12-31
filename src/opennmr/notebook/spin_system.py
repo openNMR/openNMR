@@ -2,7 +2,7 @@
 Strongly coupled (higher-order) J-coupled spectra: exact simulation and
 fitting of an isotropic spin system in solution.
 
-Where :func:`nmrtools.simulations.jcoupled_spectrum` builds a first-order
+Where :func:`opennmr.notebook.simulations.jcoupled_spectrum` builds a first-order
 multiplet (each coupling splits every line symmetrically; valid when
 |delta_nu| >> |J|), this module diagonalises the full Hamiltonian, so
 roofing, AB quartets, ABX and AA'BB' patterns, second-order line
@@ -39,7 +39,7 @@ nuclei.
 Every spin in the system is taken to be the NMR-active isotope named:
 the system describes one isotopomer. For the natural-abundance
 satellites of a dilute partner (13C, 29Si, 195Pt...) use the first-order
-coupling groups in :mod:`nmrtools.simulations`, or add the spin here and
+coupling groups in :mod:`opennmr.notebook.simulations`, or add the spin here and
 scale the result by that isotopomer's abundance yourself.
 
 Workflow
@@ -326,7 +326,7 @@ def spin_system_spectrum(spins, couplings, B0_tesla, ppm_axis, fwhm_Hz=1.0,
 
     fwhm_Hz : linewidth of every line (Hz).
     scale : 'area' -- the spectrum sums to ~(number of observed spins) over
-        the axis points, as :func:`nmrtools.simulations.jcoupled_spectrum`'s
+        the axis points, as :func:`opennmr.notebook.simulations.jcoupled_spectrum`'s
         does per site; 'peak' -- each unit-intensity line has height 1.
 
     Returns a dict like jcoupled_spectrum's: ``x_ppm``, ``real_spec``,
@@ -397,7 +397,7 @@ def fit_spin_system_spectrum(results, spins, couplings, B0_tesla=None, fwhm_Hz=1
     Parameters
     ----------
     results : dict
-        As from :func:`nmrtools.one_d.NMR1dimport` (x_ppm, real_spectrum,
+        As from :func:`opennmr.notebook.one_d.NMR1dimport` (x_ppm, real_spectrum,
         SFO1 in MHz, nuclide).
     spins, couplings :
         Starting values -- see :func:`spin_system_transitions`.

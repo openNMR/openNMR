@@ -42,6 +42,8 @@ from .two_d import (
     NMR2D_plot_slices,
 )
 from ..core import fit_progress as _fit_progress
+# One implementation for the notebook and the GUI.
+from ..processing.fitting import compute_integrals, compute_integral_errors, window_integrals
 
 # numpy >= 2.0 renamed trapz -> trapezoid
 _trapz = getattr(np, "trapezoid", None) or np.trapz
@@ -460,8 +462,8 @@ def fit_spectrum(results, peak_defs, fit_regions=None, use_normalised=True, x_un
     Parameters
     ----------
     results : dict
-        Output of :func:`nmrtools.one_d.NMR1dimport` or
-        :func:`nmrtools.two_d.prepare_trace_for_fit`.
+        Output of :func:`opennmr.notebook.one_d.NMR1dimport` or
+        :func:`opennmr.notebook.two_d.prepare_trace_for_fit`.
 
     peak_defs : list of dict
         Each dict: ``{"type": "gaussian"|"lorentzian"|"pseudo_voigt",
@@ -495,7 +497,7 @@ def fit_spectrum(results, peak_defs, fit_regions=None, use_normalised=True, x_un
         allow_negative_intensity`` -- set this (or
         ``positive_intensity=False``) for genuinely negative-going data,
         e.g. an inversion-recovery slice before the null point, or a
-        difference spectrum (see :func:`nmrtools.arithmetic.combine_spectra`).
+        difference spectrum (see :func:`opennmr.notebook.arithmetic.combine_spectra`).
         A per-peak ``bounds`` entry in ``peak_defs`` still overrides this.
     baseline : {"fit", "fixed", "none"}, optional
         The straight line under the peaks. "fit" (default): b0 and b1 are
@@ -691,72 +693,6 @@ def evaluate_fit(x, popt, peak_defs, x_ref=None, return_components=False):
     return (y_fit, components) if return_components else y_fit
 
 
-def compute_integrals(x, components):
-    """
-    Integrate each peak component (all but the last entry, which is
-    the baseline) by trapezoidal rule. Returns ``(integrals,
-    integrals_norm)`` where the latter is each integral as a
-    percentage of their sum.
-
-    Integrals are signed, not ``abs()``'d: for an ordinary positive-
-    going absorption peak this makes no difference (the integral is
-    already positive), but a peak fitted with a genuinely negative
-    amplitude -- allowed via ``positive_intensity=False`` or
-    ``allow_negative_intensity=True`` in :func:`fit_spectrum`, e.g. an
-    inversion-recovery slice before the null point, or a difference
-    spectrum -- has a genuinely negative integral, and discarding that
-    sign would corrupt anything computed from it (a relaxation curve
-    fitted to these integrals, for instance, needs the sign to see the
-    magnetisation cross zero). ``integrals_norm`` is only a meaningful
-    "percentage of total" when every integral shares the same sign;
-    with mixed-sign integrals the percentages can exceed 100% or be
-    negative, since the total can be small relative to the individual
-    (partially cancelling) terms -- this is expected, not a bug.
-
-    ``x`` is not assumed to be ascending -- nmrtools' convention (see
-    :func:`nmrtools.one_d.NMR1dimport`) stores ppm/Hz axes in
-    descending order, and ``np.trapz`` silently flips sign under a
-    descending axis. Each component is integrated against ``x``
-    sorted ascending, so the returned sign reflects the data (peak
-    vs. dip), never the axis direction.
-    """
-
-    order = np.argsort(x)
-    x_sorted = x[order]
-    integrals = [_trapz(np.asarray(comp)[order], x_sorted) for comp in components[:-1]]
-    total = np.sum(integrals)
-
-    if total != 0:
-        integrals_norm = [100 * a / total for a in integrals]
-    else:
-        integrals_norm = [np.nan for _ in integrals]
-
-    return integrals, integrals_norm
-
-
-def compute_integral_errors(popt, pcov, peak_defs, integrals):
-    """
-    Estimate the uncertainty in each fitted integral from the
-    amplitude uncertainty only (i.e. treating shift/fwhm/eta as exact
-    -- a reasonable approximation when they are well-determined).
-    """
-
-    errors = []
-    idx = 0
-
-    for peak, I in zip(peak_defs, integrals):
-
-        step = 3 if peak["type"] in ["gaussian", "lorentzian"] else 4
-        amp_index = idx + 2
-        idx += step
-
-        A = popt[amp_index]
-        sigma_A = np.sqrt(max(pcov[amp_index, amp_index], 0.0))
-
-        errors.append(np.nan if A == 0 else abs(I) * sigma_A / abs(A))
-
-    return errors
-
 
 def expand_pcov(pcov_free, mask, n_full):
     """Expand the free-parameter covariance matrix to the full parameter count."""
@@ -866,7 +802,8 @@ def print_fit_report(x, y, popt, pcov, peak_defs, warnings, is_free, components=
     y_fit = np.sum(components, axis=0)
     if metrics is None:
         metrics = fit_quality(y, y_fit, n_params, noise_from=noise_from)
-    integrals, integrals_norm = compute_integrals(x, components)
+    integrals, integrals_norm = compute_integrals(x, components, popt, peak_defs)
+    in_window = window_integrals(x, components)
 
     report = []
 
@@ -887,7 +824,8 @@ def print_fit_report(x, y, popt, pcov, peak_defs, warnings, is_free, components=
                 write(f"  {name:<10}= {val:.6f} (fixed)")
             else:
                 write(f"  {name:<10}= {val:.6f} \u00b1 {err:.6f}")
-        write(f"  integral (raw) = {integrals[i]:.4f}")
+        write(f"  integral (raw) = {integrals[i]:.4f}  (full line)")
+        write(f"  within x range = {in_window[i]:.4f}")
         write(f"  integral (%)    = {integrals_norm[i]:.2f}")
 
     write("\nFit quality:")
@@ -933,7 +871,7 @@ def NMR1dplot_with_fit(results, popt, peak_defs, fit_regions=None, x_unit='ppm',
     Parameters
     ----------
     results : dict
-        Output of :func:`nmrtools.one_d.NMR1dimport`.
+        Output of :func:`opennmr.notebook.one_d.NMR1dimport`.
     popt, peak_defs :
         As returned by / passed to :func:`fit_spectrum`. If an entry
         in ``peak_defs`` has a ``"label"`` key, it is used as that
@@ -946,7 +884,7 @@ def NMR1dplot_with_fit(results, popt, peak_defs, fit_regions=None, x_unit='ppm',
     pl_width, pl_height : float, optional
         Figure size in inches.
     font, fontsize : optional
-        Typeface settings, see :func:`nmrtools.plotting.setup_plotting`.
+        Typeface settings, see :func:`opennmr.notebook.plotting.setup_plotting`.
     colour_data, colour_fit : optional
         Colours for the data and overall fit lines.
     colour_components : str, list of str, or None, optional
@@ -988,7 +926,7 @@ def NMR1dplot_with_fit(results, popt, peak_defs, fit_regions=None, x_unit='ppm',
         Approximate target number of x-axis ticks. If None, matplotlib's
         default locator is used.
     save_fig : bool, optional
-        If True, save the figure (see :func:`nmrtools.plotting.save_figure`).
+        If True, save the figure (see :func:`opennmr.notebook.plotting.save_figure`).
         Default False.
     fig_name : str, optional
         Output path/filename, with or without an extension. Default
@@ -1207,7 +1145,7 @@ def NMRFitWorkflow(datapath, peak_defs, procno=1, fit_regions=None, baseline_reg
     pl_width, pl_height : float, optional
         Figure size in inches.
     font, fontsize : optional
-        Typeface settings, see :func:`nmrtools.plotting.setup_plotting`.
+        Typeface settings, see :func:`opennmr.notebook.plotting.setup_plotting`.
     tick_dir : {'in', 'out', 'inout'}, optional
     tick_length, tick_width, tick_pad : float, optional
     tick_number : int, optional
@@ -1227,7 +1165,7 @@ def NMRFitWorkflow(datapath, peak_defs, procno=1, fit_regions=None, baseline_reg
         or a difference spectrum).
     save_csv, csv_filename, save_report, report_filename : optional
     save_fig : bool, optional
-        If True, save the figure (see :func:`nmrtools.plotting.save_figure`).
+        If True, save the figure (see :func:`opennmr.notebook.plotting.save_figure`).
         Default False.
     fig_name : str, optional
         Output path/filename, with or without an extension. Default
@@ -1355,14 +1293,14 @@ def select_2d_traces(dataset, axis="f1", indices=None, shifts=None,
     Build a sorted, de-duplicated list of 1-based trace indices from a
     mix of selection criteria -- a convenience for building the
     ``rows``/``columns`` (or ``row_shifts``/``column_shifts``) argument
-    to :func:`nmrtools.two_d.NMR2D_get_slices`.
+    to :func:`opennmr.notebook.two_d.NMR2D_get_slices`.
 
     Parameters
     ----------
     dataset : dict
-        Output of :func:`nmrtools.two_d.NMR2dimport`.
+        Output of :func:`opennmr.notebook.two_d.NMR2dimport`.
     axis : {'f1', 'f2'}, optional
-        Matches :func:`nmrtools.two_d.NMR2d_get_trace`'s convention.
+        Matches :func:`opennmr.notebook.two_d.NMR2d_get_trace`'s convention.
     indices : list of int, optional
         Explicit 1-based indices.
     shifts : list of float, optional
@@ -1431,7 +1369,7 @@ def NMR2D_fit_slices(slices, peak_defs, mode="rows", fit_regions=None,
     Parameters
     ----------
     slices : dict
-        Output of :func:`nmrtools.two_d.NMR2D_get_slices`.
+        Output of :func:`opennmr.notebook.two_d.NMR2D_get_slices`.
     peak_defs : list of dict
         See :func:`fit_spectrum`.
     mode : {'rows', 'columns', 'both'}, optional
@@ -1448,7 +1386,7 @@ def NMR2D_fit_slices(slices, peak_defs, mode="rows", fit_regions=None,
     show_components : bool, optional
         Compute individual fitted peak components (needed for
         integrals and for ``show_fit_components`` on
-        :func:`nmrtools.two_d.NMR2D_plot_slices`); components are
+        :func:`opennmr.notebook.two_d.NMR2D_plot_slices`); components are
         always computed for integration internally regardless of this
         flag, but this controls whether they are also stored/returned.
     positive_intensity, allow_negative_intensity : bool, optional
@@ -1557,7 +1495,7 @@ def NMR2D_fit_slices(slices, peak_defs, mode="rows", fit_regions=None,
 
         y_fit, components = evaluate_fit(x, popt, local_peak_defs, x_ref=x_ref, return_components=True)
 
-        integrals, integrals_norm = compute_integrals(x, components)
+        integrals, integrals_norm = compute_integrals(x, components, popt, local_peak_defs)
         errors = compute_integral_errors(popt, pcov, local_peak_defs, integrals)
 
         # Same fix as NMRFitWorkflow: popt/y_fit are always raw-unit,
@@ -1587,6 +1525,9 @@ def NMR2D_fit_slices(slices, peak_defs, mode="rows", fit_regions=None,
             "y_fit": y_fit, "components": components if show_components else None,
 
             "integrals": integrals, "integral_errors": errors, "integrals_norm": integrals_norm,
+            "integrals_window": window_integrals(
+                x[build_region_mask(np.asarray(x), fit_regions)],
+                [c[build_region_mask(np.asarray(x), fit_regions)] for c in components]),
 
             "fit_quality": metrics,
             "warnings": warnings,
@@ -1721,7 +1662,7 @@ def NMR2D_plot_integrals(fits, mode="rows", x_axis="shift", normalised=False,
         from the data.
 
     show_top_spine, show_right_spine : bool, optional
-        Default False (open-style axes, matching the rest of nmrtools).
+        Default False (open-style axes, matching the rest of opennmr.notebook).
 
     tick_dir : {'in', 'out', 'inout'}, optional
     tick_length, tick_width, tick_pad : float, optional
@@ -1734,20 +1675,20 @@ def NMR2D_plot_integrals(fits, mode="rows", x_axis="shift", normalised=False,
 
         - a Bruker experiment path, in which case a file named
           ``"vdlist"`` is read from inside it (see
-          :func:`nmrtools.utils.read_vdlist`);
+          :func:`opennmr.notebook.utils.read_vdlist`);
         - a direct path to a delay-list file anywhere on disk, e.g.
           one kept outside the experiment directory;
-        - the dict returned by :func:`nmrtools.utils.read_vdlist`;
+        - the dict returned by :func:`opennmr.notebook.utils.read_vdlist`;
         - an array-like of delays, in seconds, indexed the same way as
           the fitted slices (1-based F1 index).
 
         If not given, the experiment path is recovered automatically
         from the fitted slices when available (i.e. when they were
-        extracted with :func:`nmrtools.two_d.NMR2D_get_slices` /
-        :func:`nmrtools.two_d.NMR2d_get_trace`).
+        extracted with :func:`opennmr.notebook.two_d.NMR2D_get_slices` /
+        :func:`opennmr.notebook.two_d.NMR2d_get_trace`).
 
     save_fig : bool, optional
-        If True, save the figure (see :func:`nmrtools.plotting.save_figure`).
+        If True, save the figure (see :func:`opennmr.notebook.plotting.save_figure`).
         Default False. Only applies when a new standalone figure is
         created (i.e. ``ax`` was not passed in).
 
@@ -1810,7 +1751,7 @@ def NMR2D_plot_integrals(fits, mode="rows", x_axis="shift", normalised=False,
                     "x_axis='vdlist' needs a vdlist to read delays from, but "
                     "no experiment path could be recovered from the fitted "
                     "slices. Pass vdlist explicitly: a Bruker experiment "
-                    "path, the dict from nmrtools.utils.read_vdlist(), or an "
+                    "path, the dict from opennmr.notebook.utils.read_vdlist(), or an "
                     "array of delays in seconds."
                 )
             vdlist = datapath
@@ -1938,20 +1879,20 @@ def NMR2D_workflow(datapath, peak_defs=None, procno=1,
         Chemical shifts (ppm) to extract.
     row_width, column_width : int, optional
         Points to combine around each selected row/column (see
-        :func:`nmrtools.two_d.NMR2d_get_trace`).
+        :func:`opennmr.notebook.two_d.NMR2d_get_trace`).
     fit, integrate : bool, optional
     show_report, show_warnings : bool, optional
         Print a fit report / bound-hit warnings for every fitted slice.
     colour_spectra, offset_scale, xlims :
-        Forwarded to :func:`nmrtools.two_d.NMR2D_plot_slices`.
+        Forwarded to :func:`opennmr.notebook.two_d.NMR2D_plot_slices`.
     font, fontsize : optional
-        Forwarded to both :func:`nmrtools.two_d.NMR2D_plot_slices` and
+        Forwarded to both :func:`opennmr.notebook.two_d.NMR2D_plot_slices` and
         :func:`NMR2D_plot_integrals`.
     integral_x_axis, integral_normalised, integral_show_errors, peak_labels :
         Forwarded to :func:`NMR2D_plot_integrals`.
     save_fig : bool, optional
         If True, save both the slices figure and the integrals figure
-        (see :func:`nmrtools.plotting.save_figure`). Default False.
+        (see :func:`opennmr.notebook.plotting.save_figure`). Default False.
     fig_name : str, optional
         Output path/filename for the slices figure. Default
         ``'nmr_2d_slices'``.

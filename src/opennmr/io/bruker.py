@@ -2,14 +2,11 @@
 Bruker importer.
 
 ``read_1d``/``read_2d`` read the raw ``fid``/``ser`` file and
-reconstruct the spectrum in Python, using ``nmrglue`` for the
-genuinely Bruker-specific DSP that's risky to hand-roll (raw binary
-reading, digital-filter/group-delay removal, and windowing that
-matches Bruker's own ``WDW``-coded window functions) -- FFT and
-phasing go through the same :mod:`opennmr.processing.ft` primitives
-used for every other vendor, so there is one consistent FFT/phase
-convention across the whole package rather than a second one specific
-to Bruker.
+reconstruct the spectrum with openNMR's own code (binary reading,
+digital-filter/group-delay removal and Bruker's ``WDW``-coded window
+functions). FFT and phasing go through the same
+:mod:`opennmr.processing.ft` primitives used for every other vendor, so
+there is one FFT/phase convention across the package.
 
 Only ``WDW`` in ``{0 (none), 1 (EM), 3 (SINE), 4 (QSINE)}`` is
 currently supported for the raw-FID path (see
@@ -32,8 +29,8 @@ being silent.
 ``read_1d_processed``/``read_2d_processed`` are a fallback, and a
 cross-check: they read TopSpin's own already-processed output
 directly, porting ``nmrtools2``'s original ``NMR1dimport``/
-``NMR2dimport`` logic close to unchanged and independently of
-``nmrglue``, so agreement between the two paths on the same dataset is
+``NMR2dimport`` logic close to unchanged and independently of the
+raw-FID path, so agreement between the two paths on the same dataset is
 itself evidence the raw-FID reprocessing above is correct (see the
 project plan's Verification section) -- not just two call paths that
 happen to share a library underneath. That cross-check is exactly how
@@ -834,6 +831,27 @@ def _recorded_sr_hz(sf: float, obs: float) -> float:
 #: ``cnst0, ...``, and so on. Matching TopSpin's own naming is the
 #: whole point -- someone writing a fitting equation reaches for ``d1``
 #: and ``l4`` because that is what the pulse programme calls them.
+def read_processed_binary(file_path: str, procs: dict, *, scaled: bool = True) -> np.ndarray:
+    """One of TopSpin's processed files (``1r``, ``1i``, ``2rr``...) as
+    float64, honouring what ``procs`` records about it.
+
+    ``BYTORDP`` is the byte order (1 = big-endian, otherwise little) and
+    ``DTYPP`` the data type (2 = float64, otherwise int32); these are the
+    processed-data counterparts of ``BYTORDA``/``DTYPA``. With
+    ``scaled`` (default) the values are multiplied by ``2**NC_proc``,
+    TopSpin's intensity exponent. For a 2D, pass F2's ``procs``. The
+    result is flat: XDIM block reordering is the caller's job.
+
+    Every processed-data reader in openNMR goes through here.
+    """
+    order = ">" if int(float(procs.get("BYTORDP", 0) or 0)) == 1 else "<"
+    kind = "f8" if int(float(procs.get("DTYPP", 0) or 0)) == 2 else "i4"
+    data = np.fromfile(file_path, dtype=np.dtype(order + kind)).astype(np.float64)
+    if scaled:
+        data = data * 2.0 ** float(procs.get("NC_proc", 0) or 0)
+    return data
+
+
 def _ppm_hz_axis(o1: float, sf: float, obs: float, sw: float, si: int) -> tuple[np.ndarray, np.ndarray]:
     """The ppm/Hz axis formula used throughout ``nmrtools2`` -- kept
     identical here (for both the raw-FID and processed-fallback paths)
@@ -1717,10 +1735,11 @@ def read_1d_processed(path: str, procno: int = 1, mass: float = 1.0, f1p: float 
     else:
         axis_acqus_path = acqus_path
 
-    real = np.fromfile(real_path, dtype="int32", count=-1).astype(np.float64)
+    procs = _read_procs(path, procno)
+    real = read_processed_binary(real_path, procs)
     # TopSpin's rser/rsc/proj into another proc number often keep only
     # 1r: then there is no imaginary part (and no phasing of it here).
-    imag = (np.fromfile(imag_path, dtype="int32", count=-1).astype(np.float64)
+    imag = (read_processed_binary(imag_path, procs)
             if os.path.exists(imag_path) else None)
 
     axis_meta = parse_jcampdx_params(axis_acqus_path)
@@ -1732,19 +1751,18 @@ def read_1d_processed(path: str, procno: int = 1, mass: float = 1.0, f1p: float 
     o1 = float(axis_meta.get("O1"))
     ns = float(acq_meta.get("NS", 1.0))
 
-    procs = _read_procs(path, procno)
     sw = float(procs.get("SW_p"))
     si = float(procs.get("SI"))
     sf = float(procs.get("SF"))
-    nc_proc = float(procs.get("NC_proc", 0.0))
 
     x_ppm, x_hz = _ppm_hz_axis(o1, sf, obs, sw, si)
-    real = real * 2 ** nc_proc
-    imag = imag * 2 ** nc_proc if imag is not None else None
 
     if f1p != 0 or f2p != 0:
         lo, hi = sorted((f1p, f2p))
         keep = (x_ppm >= lo) & (x_ppm <= hi)
+        if not keep.any():
+            raise ValueError(f"No points between {f1p} and {f2p} ppm: the spectrum "
+                             f"covers {x_ppm.min():.2f} to {x_ppm.max():.2f} ppm.")
         x_ppm, x_hz, real = x_ppm[keep], x_hz[keep], real[keep]
         imag = imag[keep] if imag is not None else None
 
@@ -2237,7 +2255,7 @@ def read_2d_processed(path: str, procno: int = 1, homonuclear: bool = False,
     def _load_block(file_path: str) -> np.ndarray | None:
         if not os.path.exists(file_path):
             return None
-        raw = np.fromfile(file_path, dtype="<i4")
+        raw = read_processed_binary(file_path, procs)
         if xdim_f1 == 1:
             block = raw.reshape([si2, si1])
         else:

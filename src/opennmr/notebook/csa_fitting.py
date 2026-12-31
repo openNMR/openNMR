@@ -1,8 +1,8 @@
 """
 Fit static or finite-speed-MAS CSA powder lineshapes to experimental
 1D NMR spectra, using the lineshape simulator in
-:mod:`nmrtools.csa_quad_simulator` as the fit model and the shared
-baseline/region-masking machinery from :mod:`nmrtools.fitting`.
+:mod:`opennmr.notebook.csa_quad_simulator` as the fit model and the shared
+baseline/region-masking machinery from :mod:`opennmr.notebook.fitting`.
 
 Workflow
 --------
@@ -13,10 +13,10 @@ Workflow
 or, end-to-end, :func:`NMRCSAFitWorkflow`.
 
 Unlike the Gaussian/Lorentzian/pseudo-Voigt models in
-:mod:`nmrtools.fitting`, which are closed-form functions that can be
+:mod:`opennmr.notebook.fitting`, which are closed-form functions that can be
 evaluated pointwise at any x, a CSA powder lineshape is only defined
 here via a powder average that gets histogrammed onto a uniform ppm
-axis (see :func:`nmrtools.csa_quad_simulator.static_csa`). So instead
+axis (see :func:`opennmr.notebook.csa_quad_simulator.static_csa`). So instead
 of evaluating the model only at the fitted x-points, every fit
 iteration below simulates the full spectrum on the (ascending-sorted)
 experimental ppm axis and then selects the requested ``fit_regions``
@@ -77,7 +77,7 @@ _CSA_PARAM_NAMES = ["d_iso", "span_or_Delta", "skew_or_eta", "fwhm", "amplitude"
 # intrinsic, physical property of the tensor. `eta` (the 6th, newer
 # per-site parameter below) is an unrelated quantity: the Gaussian/
 # Lorentzian mixing fraction of the broadening kernel convolved onto
-# the simulated powder pattern (see `nmrtools.simulations.
+# the simulated powder pattern (see `opennmr.notebook.simulations.
 # pseudo_voigt_broadening`), only meaningful when `lineshape=
 # 'pseudo_voigt'`. Both are conventionally called "eta" in the NMR
 # literature; this package keeps them as two distinct fields
@@ -102,8 +102,8 @@ def csa_model_full(x_ppm_sorted, d_iso, span_or_Delta, skew_or_eta, fwhm, eta=0.
     Simulate a unit-amplitude, normalised CSA lineshape for a SINGLE
     site on ``x_ppm_sorted`` (must be ascending and evenly spaced --
     the axis convention used by
-    :func:`nmrtools.simulations.make_static_csa_spectrum` and
-    :func:`nmrtools.simulations.finite_mas_csa_spectrum`).
+    :func:`opennmr.notebook.simulations.make_static_csa_spectrum` and
+    :func:`opennmr.notebook.simulations.finite_mas_csa_spectrum`).
 
     For multi-site spectra this is called once per site and the
     results are summed with per-site amplitudes -- see
@@ -113,9 +113,9 @@ def csa_model_full(x_ppm_sorted, d_iso, span_or_Delta, skew_or_eta, fwhm, eta=0.
     ----------
     static : bool, optional
         If True (default), simulate a static powder pattern via
-        :func:`nmrtools.simulations.make_static_csa_spectrum`.
+        :func:`opennmr.notebook.simulations.make_static_csa_spectrum`.
         If False, simulate a finite-speed-MAS sideband pattern via
-        :func:`nmrtools.simulations.finite_mas_csa_spectrum`,
+        :func:`opennmr.notebook.simulations.finite_mas_csa_spectrum`,
         which requires ``larmor_Hz`` and ``mas_Hz``.
     lineshape : {'gaussian', 'lorentzian', 'pseudo_voigt'}, optional
         Broadening kernel convolved onto the simulated powder pattern
@@ -135,10 +135,10 @@ def csa_model_full(x_ppm_sorted, d_iso, span_or_Delta, skew_or_eta, fwhm, eta=0.
     subtract_residual_mean : optional
         Powder-grid/FFT size and gamma-averaging options for the
         finite-MAS case. See
-        :func:`nmrtools.simulations.finite_mas_csa_spectrum`.
+        :func:`opennmr.notebook.simulations.finite_mas_csa_spectrum`.
     powder_scheme : {'rectangular', 'zcw', 'lebedev'}, optional
         Powder-averaging scheme, forwarded to the simulator (see
-        :func:`nmrtools.simulations.get_powder_grid`). 'zcw'
+        :func:`opennmr.notebook.simulations.get_powder_grid`). 'zcw'
         typically converges with far fewer orientations for the
         finite-MAS case (each orientation costs an FFT, and this
         function is called ~100x per fit via curve_fit's Jacobian,
@@ -538,7 +538,7 @@ def build_csa_bounds(n_sites, labels=None, convention="Haeberlen", bounds=None,
     for Haeberlen ``eta`` or (-1, 1) for Herzfeld-Berger ``skew``.
     ``fwhm`` defaults to (1e-6, inf). ``amplitude`` defaults to (0,
     inf) unless negative intensities are allowed (mirrors
-    :func:`nmrtools.fitting.build_bounds`).
+    :func:`opennmr.notebook.fitting.build_bounds`).
 
     Parameters
     ----------
@@ -625,10 +625,10 @@ def fit_csa_spectrum(results, p0, convention="Haeberlen", static=True,
     sites -- to an experimental 1D spectrum by nonlinear least
     squares.
 
-    Mirrors :func:`nmrtools.fitting.fit_spectrum`'s workflow (a robust
+    Mirrors :func:`opennmr.notebook.fitting.fit_spectrum`'s workflow (a robust
     linear baseline is estimated and held fixed, then ``curve_fit``
     optimises the remaining parameters), but the model is the CSA
-    powder simulation in :mod:`nmrtools.csa_quad_simulator` rather
+    powder simulation in :mod:`opennmr.notebook.csa_quad_simulator` rather
     than a closed-form peak shape -- see the module docstring for why
     that means the model is always evaluated on the full experimental
     ppm axis and then subset, rather than pointwise at arbitrary x.
@@ -638,7 +638,7 @@ def fit_csa_spectrum(results, p0, convention="Haeberlen", static=True,
     Parameters
     ----------
     results : dict
-        Output of :func:`nmrtools.one_d.NMR1dimport`.
+        Output of :func:`opennmr.notebook.one_d.NMR1dimport`.
     p0 : dict or list of dict
         Initial guess -- one site, or a list of them. See
         :func:`initialise_csa_params` and the module docstring.
@@ -655,7 +655,7 @@ def fit_csa_spectrum(results, p0, convention="Haeberlen", static=True,
         recorded in ``results`` and must be supplied explicitly.
     rotor_angle, n_time, n_sidebands, subtract_residual_mean : optional
         Only used if ``static=False``. See
-        :func:`nmrtools.csa_quad_simulator.finite_mas_csa_spectrum`.
+        :func:`opennmr.notebook.csa_quad_simulator.finite_mas_csa_spectrum`.
     n_theta, n_phi, use_octant_symmetry : optional
         Powder-grid size, shared by every site. Keep coarse for
         fitting (defaults 60/120) and refine for the final plot -- the
@@ -694,7 +694,7 @@ def fit_csa_spectrum(results, p0, convention="Haeberlen", static=True,
         Delta -117.8 ppm against 0.984 / -110.0 ppm scaled. Everything
         returned is in raw units either way.
     baseline_regions, baseline_sigma, baseline_max_iter :
-        See :func:`nmrtools.fitting.estimate_baseline_robust`. The
+        See :func:`opennmr.notebook.fitting.estimate_baseline_robust`. The
         baseline is estimated once, globally, and shared by all sites.
     bounds : dict, optional
         See :func:`build_csa_bounds` -- global and/or per-site.
@@ -702,9 +702,9 @@ def fit_csa_spectrum(results, p0, convention="Haeberlen", static=True,
         CSA/lineshape parameter names to hold fixed at their ``p0``
         value, global and/or per-site -- see
         :func:`initialise_csa_params`. The baseline is always held
-        fixed, matching :func:`nmrtools.fitting.fit_spectrum`.
+        fixed, matching :func:`opennmr.notebook.fitting.fit_spectrum`.
     positive_intensity, allow_negative_intensity : bool, optional
-        See :func:`nmrtools.fitting.fit_spectrum`. Applies to every
+        See :func:`opennmr.notebook.fitting.fit_spectrum`. Applies to every
         site's amplitude.
 
     Returns
@@ -715,7 +715,7 @@ def fit_csa_spectrum(results, p0, convention="Haeberlen", static=True,
         Length ``6 * n_sites + 2``.
     pcov_free : ndarray
         Covariance of the free parameters only -- expand with
-        :func:`nmrtools.fitting.expand_pcov`.
+        :func:`opennmr.notebook.fitting.expand_pcov`.
         In raw units, like ``popt``: the amplitude rows/columns are
         rescaled by ``scale``. (They were not, so amplitude
         uncertainties -- and the integral errors
@@ -1090,7 +1090,7 @@ def NMR1dplot_with_csa_fit(results, popt, fit_info, fit_regions=None,
     Parameters
     ----------
     results : dict
-        Output of :func:`nmrtools.one_d.NMR1dimport`.
+        Output of :func:`opennmr.notebook.one_d.NMR1dimport`.
     popt, fit_info :
         As returned by :func:`fit_csa_spectrum`.
     fit_regions : list of tuple, optional
@@ -1103,7 +1103,7 @@ def NMR1dplot_with_csa_fit(results, popt, fit_info, fit_regions=None,
     pl_width, pl_height : float, optional
         Figure size in inches.
     font, fontsize : optional
-        Typeface settings, see :func:`nmrtools.plotting.setup_plotting`.
+        Typeface settings, see :func:`opennmr.notebook.plotting.setup_plotting`.
     show_components : bool, optional
         If True, also draw each site's individual lineshape (labelled
         in the legend by its site label) and the fixed linear
@@ -1118,7 +1118,7 @@ def NMR1dplot_with_csa_fit(results, popt, fit_info, fit_regions=None,
     tick_length, tick_width, tick_pad : float, optional
     tick_number : int, optional
     save_fig : bool, optional
-        If True, save the figure (see :func:`nmrtools.plotting.save_figure`).
+        If True, save the figure (see :func:`opennmr.notebook.plotting.save_figure`).
     fig_name, save_format : optional
 
     Returns
@@ -1235,11 +1235,11 @@ def NMRCSAFitWorkflow(datapath, p0, procno=1, convention="Haeberlen", static=Tru
     Fit a static or finite-MAS CSA powder lineshape -- one or more
     sites -- to a processed 1D Bruker spectrum.
 
-    The CSA analogue of :func:`nmrtools.fitting.NMRFitWorkflow`:
+    The CSA analogue of :func:`opennmr.notebook.fitting.NMRFitWorkflow`:
     imports the spectrum, fits the CSA tensor parameters for every
     site (plus a shared linewidth-per-site, amplitude-per-site, and
     fixed linear baseline) by nonlinear least squares against the
-    powder simulation in :mod:`nmrtools.csa_quad_simulator`, and
+    powder simulation in :mod:`opennmr.notebook.csa_quad_simulator`, and
     optionally plots and reports the result.
 
     Parameters

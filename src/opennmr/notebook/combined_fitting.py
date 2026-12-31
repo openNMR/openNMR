@@ -65,7 +65,7 @@ from scipy.optimize import curve_fit, nnls
 from .fitting import build_region_mask, estimate_baseline_robust, fit_quality
 from .combined_hamiltonian import csa_asymmetry_warning
 from .combined_hamiltonian import _check_scheme, SCHEME_NAMES as _SCHEME_NAMES
-from .combined_hamiltonian import (Site, as_sites, _site_sticks, _broaden_site, broadened_sites,
+from .combined_hamiltonian import (Site, as_sites, _site_sticks, _broaden_site, full_site_area, broadened_sites,
                                    simulate_combined, resolve_link_dicts, observed_nucleus,
                                    site_axes, placement_notes)
 from .simulations import quadrupolar_ct_isotropic_shift_Hz, QUADRUPOLAR_ORDERS
@@ -660,6 +660,10 @@ def _fit_combined_once(results, sites, vary=None, fixed=None, bounds=None, larmo
     return {"sites": fitted_sites, "parameters": parameters, "pcov": pcov,
             "free_names": free_names, "derived": derived, "x": x, "y": y_raw, "y_fit": y_fit,
             "site_spectra": {s.label: c * scale for s, c in zip(fitted_sites, curves)},
+            "site_areas": {s.label: full_site_area(s, axis, nu0, mas_Hz, sim["order"],
+                                                   sim["transitions"], sim["beta_r"], n_zcw,
+                                                   sim["powder_scheme"])
+                           for s, (axis, nu0) in zip(fitted_sites, axes)},
             "baseline": baseline, "mask": mask, "quality": q, "warnings": warnings, "log": log,
             "settings": {"larmor_Hz": larmor_Hz, "mas_Hz": mas_Hz, "order": order,
                          "transitions": transitions, "rotor_angle": rotor_angle,
@@ -1049,7 +1053,8 @@ def plot_combined_fit(fit, nuclide=None, show_sites=True, show_residual=True, xl
     from .utils import NUC_label
     from ..plotting.accessibility import ordered_qualitative_colours
     if font:
-        plt.rcParams["font.family"] = font
+        from ..plotting.style import installed_font
+        plt.rcParams["font.family"] = installed_font(font)
     x, m = fit["x"], fit["mask"]
     scale = float(np.max(np.abs(fit["y"][m]))) or 1.0
     colours = ordered_qualitative_colours("okabe_ito")

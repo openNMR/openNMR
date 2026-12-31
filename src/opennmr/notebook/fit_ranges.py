@@ -11,7 +11,7 @@ boxes and a notebook share.
 
 Accepted: pairs separated by ``,`` ``;`` or new lines; a pair written
 ``5 to 10``, ``5-10``, ``5 – 10``, ``5:10``, ``(5, 10)`` or ``5 10``;
-either order; negative shifts (``-20 to -5``, ``-20--5``). Overlapping or
+either order; decimals take a full stop; negative shifts (``-20 to -5``, ``-20--5``). Overlapping or
 touching ranges are merged, and the result is sorted.
 """
 
@@ -20,6 +20,19 @@ from __future__ import annotations
 import re
 
 _NUMBER = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+
+
+def _reject_decimal_commas(text: str) -> None:
+    """"1,5" would otherwise be read as two limits, 1 and 5. A comma with
+    no space is accepted only where it can only separate: between the two
+    numbers of a bracketed pair, "(5,10)", or after a finished range,
+    "5 to 10,12 to 30"."""
+    probe = re.sub(r"\(\s*[-+−]?[\d.]+\s*,\s*[-+−]?[\d.]+\s*\)", "()", text)
+    probe = re.sub(r"((?:\bto\b|\.\.|:|–|—|(?<=\d)-)\s*[-+−]?[\d.]+)\s*,", r"\1 ;", probe)
+    found = re.search(r"\d+,\d+", probe)
+    if found:
+        raise ValueError(f"{found.group()!r} in '{text}' is ambiguous: write decimals with a "
+                         "full stop (1.5), or put a space after a comma that separates values.")
 
 
 def _numbers(text: str) -> list[float]:
@@ -54,6 +67,7 @@ def merge_ranges(ranges) -> list[tuple[float, float]]:
 def parse_ppm_ranges(text: str) -> list[tuple[float, float]]:
     """Ranges typed as text -> sorted, merged ``[(lo, hi), ...]`` (ppm).
     Raises ValueError, saying what is wrong, for anything unreadable."""
+    _reject_decimal_commas(str(text))
     values = _numbers(text)
     if not values:
         raise ValueError("No ranges given: type them as e.g. '5 to 10, 12 to 30'.")

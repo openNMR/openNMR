@@ -1,12 +1,12 @@
 """
 Arithmetic combination (addition/subtraction) of 1D NMR spectra for
-nmrtools.
+opennmr.notebook.
 
 Different experiments essentially never share an identical ppm axis
 (different SW/SI, slightly different referencing), so spectra can't
 just be subtracted element-by-element. This module interpolates every
 input spectrum onto one common axis and then combines them --
-the same approach already used by :func:`nmrtools.one_d.VOCSSum` for
+the same approach already used by :func:`opennmr.notebook.one_d.VOCSSum` for
 summing VOCS components, extended here to signed combinations of an
 arbitrary number of spectra.
 """
@@ -24,7 +24,7 @@ def combine_spectra(spectra, ops=None, scaling_factors=None, x_unit='ppm', commo
     Parameters
     ----------
     spectra : list of dict
-        Each a :func:`nmrtools.one_d.NMR1dimport` result (or anything
+        Each a :func:`opennmr.notebook.one_d.NMR1dimport` result (or anything
         with the same ``x_ppm``/``x_Hz``/``real_spectrum`` keys).
         At least 2 required.
 
@@ -50,12 +50,12 @@ def combine_spectra(spectra, ops=None, scaling_factors=None, x_unit='ppm', commo
         *every* input spectrum is used. Recommended for
         subtraction/difference spectra -- using the union and
         zero-filling outside each spectrum's original range (as
-        :func:`nmrtools.one_d.VOCSSum` does for summing) would
+        :func:`opennmr.notebook.one_d.VOCSSum` does for summing) would
         otherwise manufacture a spurious "signal" wherever only one
         spectrum has real data, which is exactly the kind of artefact
         a difference spectrum is meant to reveal, not create.
         ``'union'`` : the union of all ranges, matching
-        :func:`nmrtools.one_d.VOCSSum`'s convention (zero-filled
+        :func:`opennmr.notebook.one_d.VOCSSum`'s convention (zero-filled
         outside each original range).
 
     npoints : int, optional
@@ -157,11 +157,11 @@ def combine_spectra_as_results(spectra, ops=None, scaling_factors=None, x_unit='
                                 interp_kind='linear'):
     """
     Same as :func:`combine_spectra`, but returns a dict shaped like a
-    :func:`nmrtools.one_d.NMR1dimport` result (``x_ppm``, ``x_Hz``,
+    :func:`opennmr.notebook.one_d.NMR1dimport` result (``x_ppm``, ``x_Hz``,
     ``real_spectrum``, ``normalised_real_spectrum``), so the combined
     spectrum can be dropped directly into
-    :func:`nmrtools.fitting.fit_spectrum`,
-    :func:`nmrtools.fitting.NMR1dplot_with_fit`, etc.
+    :func:`opennmr.notebook.fitting.fit_spectrum`,
+    :func:`opennmr.notebook.fitting.NMR1dplot_with_fit`, etc.
 
     Note ``x_Hz`` here is derived from the common ppm axis using the
     *first* input spectrum's SFO1 -- an approximation only, since

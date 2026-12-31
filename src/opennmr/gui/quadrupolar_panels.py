@@ -31,6 +31,7 @@ from .widgets.ranges_edit import PpmRangesEdit
 from ..notebook import bridge as notebook_bridge
 from ..notebook import fitting as notebook_fitting
 from ..notebook import quadrupolar_fitting as qfit
+from ..notebook import series_fitting as nb_series
 
 #: Sites table columns, and which fit parameter each holds.
 COLUMNS = ("Label", "δiso / ppm", "C_Q / MHz", "η_Q", "FWHM / ppm", "L fraction")
@@ -627,7 +628,8 @@ class QuadrupolarFitPanel(QWidget):
         mask = notebook_fitting.build_region_mask(r["x"], r["regions"]) if r["regions"] else \
             np.ones(r["x"].size, dtype=bool)
         integrate = getattr(np, "trapezoid", None) or np.trapz
-        areas = np.array([abs(integrate(c, r["x"])) for c in comps])
+        _labels, wide, curves = nb_series.model_components("quadrupolar", r)
+        areas = np.array([abs(integrate(c, wide)) for c in curves])
         shares = 100 * areas / areas.sum() if areas.sum() else np.full(n, np.nan)
 
         table = self.results_table

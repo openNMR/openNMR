@@ -41,10 +41,10 @@ def test_a_fixed_weak_peak_stays_at_the_given_amplitude(normalised):
         {"type": "gaussian", "shift": 5.0, "fwhm": 0.06},
         {"type": "gaussian", "shift": 5.08, "fwhm": 0.06, "A_init": 250.0, "fixed": {"A": True}},
     ]
-    popt, _pcov, _free, scale, _x_ref = fitting.fit_spectrum(spec, peaks, use_normalised=normalised)
-    assert popt[5] * scale == pytest.approx(250.0, rel=1e-9)   # held, in the spectrum's own units
+    popt, _pcov, _free, _scale, _x_ref = fitting.fit_spectrum(spec, peaks, use_normalised=normalised)
+    assert popt[5] == pytest.approx(250.0, rel=1e-9)   # held, in the spectrum's own units
     # the strong peak absorbs the rest: 1000 true, the held peak is 50 below its true 300
-    assert popt[2] * scale > 900.0
+    assert popt[2] > 900.0
 
 
 @pytest.mark.parametrize("normalised", [True, False])
@@ -55,9 +55,9 @@ def test_a_start_value_does_not_change_where_the_fit_converges(normalised):
     seeded = [dict(base[0], A_init=900.0), dict(base[1], A_init=200.0)]
     a = fitting.fit_spectrum(spec, base, use_normalised=normalised)
     b = fitting.fit_spectrum(spec, seeded, use_normalised=normalised)
-    assert a[0][2] * a[3] == pytest.approx(1000.0, rel=1e-3)
-    assert b[0][2] * b[3] == pytest.approx(a[0][2] * a[3], rel=1e-3)
-    assert b[0][5] * b[3] == pytest.approx(300.0, rel=1e-2)
+    assert a[0][2] == pytest.approx(1000.0, rel=1e-3)
+    assert b[0][2] == pytest.approx(a[0][2], rel=1e-3)
+    assert b[0][5] == pytest.approx(300.0, rel=1e-2)
 
 
 def test_an_amplitude_bound_means_the_same_thing_normalised_or_not():
@@ -66,8 +66,8 @@ def test_an_amplitude_bound_means_the_same_thing_normalised_or_not():
     spec = _two_overlapping(scale=2000.0, a2=0.0)
     peaks = [{"type": "gaussian", "shift": 5.0, "fwhm": 0.06, "bounds": {"amplitude": (-np.inf, 500.0)}}]
     for normalised in (True, False):
-        popt, _p, _f, scale, _x = fitting.fit_spectrum(spec, peaks, use_normalised=normalised)
-        assert popt[2] * scale == pytest.approx(500.0, rel=1e-3)
+        popt, _p, _f, _scale, _x = fitting.fit_spectrum(spec, peaks, use_normalised=normalised)
+        assert popt[2] == pytest.approx(500.0, rel=1e-3)
 
 
 # ---- GUI ----------------------------------------------------------------------------

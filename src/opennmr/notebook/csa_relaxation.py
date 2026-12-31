@@ -1,22 +1,22 @@
 """
-CSA-lineshape-based T1/T2/T1rho relaxation fitting for nmrtools.
+CSA-lineshape-based T1/T2/T1rho relaxation fitting for opennmr.notebook.
 
-Bridges :mod:`nmrtools.csa_fitting` (static/finite-MAS CSA powder
+Bridges :mod:`opennmr.notebook.csa_fitting` (static/finite-MAS CSA powder
 lineshape fitting to a single 1D spectrum) and
-:mod:`nmrtools.relaxation` (fitting a relaxation curve to a series of
+:mod:`opennmr.notebook.relaxation` (fitting a relaxation curve to a series of
 per-slice integrals): fit a (possibly multi-site) CSA lineshape to
 every slice of a pseudo-2D relaxation series, extract each site's
 *integral* (area under its full simulated powder pattern -- NOT its
 raw fitted "amplitude", see :func:`compute_csa_integrals`) as a
 function of delay, and hand the resulting series straight to
-:func:`nmrtools.relaxation.NMR2D_fit_relaxation`.
+:func:`opennmr.notebook.relaxation.NMR2D_fit_relaxation`.
 
 Workflow
 --------
 
     NMR2dimport -> NMR2D_get_slices -> NMR2D_fit_csa_slices
-                 -> nmrtools.relaxation.NMR2D_fit_relaxation
-                 -> nmrtools.relaxation.NMR2D_plot_relaxation
+                 -> opennmr.notebook.relaxation.NMR2D_fit_relaxation
+                 -> opennmr.notebook.relaxation.NMR2D_plot_relaxation
 
 or, end-to-end, :func:`NMR2D_csa_relaxation_workflow`.
 
@@ -32,11 +32,11 @@ statistically: shape parameters are poorly constrained on low-S/N
 slices (near an inversion-recovery null point, or late in a T2
 decay), and any resulting drift in the fitted centre/width biases the
 very integral the relaxation curve is built from -- exactly the
-failure mode :func:`nmrtools.fitting.NMR2D_fit_slices` already guards
+failure mode :func:`opennmr.notebook.fitting.NMR2D_fit_slices` already guards
 against for closed-form peaks via ``sn_threshold`` amplitude gating.
 
 ``freeze_shape=True`` (the default here) fits the full nonlinear CSA
-model (:func:`nmrtools.csa_fitting.fit_csa_spectrum`) only ONCE, on a
+model (:func:`opennmr.notebook.csa_fitting.fit_csa_spectrum`) only ONCE, on a
 single high-S/N reference slice, then holds every site's shape
 parameters fixed at those values for every other slice and fits only
 the (per-site) amplitude and shared linear baseline -- which, with the
@@ -48,9 +48,9 @@ shape no longer has to be independently re-determined from a
 vanishing signal.
 
 This relies on every 'row' (or every 'column') in a given
-:func:`nmrtools.two_d.NMR2D_get_slices` selection sharing an identical
+:func:`opennmr.notebook.two_d.NMR2D_get_slices` selection sharing an identical
 x-axis, which is true by construction (see
-:func:`nmrtools.two_d.NMR2d_get_trace`: a row always spans the same
+:func:`opennmr.notebook.two_d.NMR2d_get_trace`: a row always spans the same
 F2 axis regardless of which F1 position it was taken at, and vice
 versa for a column) -- :func:`NMR2D_fit_csa_slices` still checks this
 per slice and falls back to re-evaluating the (still fixed, still
@@ -66,6 +66,7 @@ import numpy as np
 from scipy.optimize import lsq_linear
 
 from .fitting import build_region_mask, expand_pcov, fit_quality
+from ..processing.fitting import full_line_components
 from .two_d import NMR2dimport, NMR2D_get_slices, prepare_trace_for_fit, NMR2D_plot_slices
 from .csa_fitting import (
     fit_csa_spectrum, csa_model_full, evaluate_csa_fit,
@@ -87,9 +88,9 @@ def compute_csa_integrals(x_sorted, popt, fit_info):
     Integrate each fitted CSA site's *simulated lineshape* -- NOT the
     fitted "amplitude" -- over the full ppm axis, giving each site's
     total signed area under its powder pattern. The CSA analogue of
-    :func:`nmrtools.fitting.compute_integrals`.
+    :func:`opennmr.notebook.fitting.compute_integrals`.
 
-    This matters because :func:`nmrtools.csa_fitting.csa_model_full`
+    This matters because :func:`opennmr.notebook.csa_fitting.csa_model_full`
     returns a shape normalised to max(abs(shape)) == 1, not unit area
     -- "amplitude" alone is not a fair measure of total intensity
     between sites of different span/fwhm (a broad, short pattern and a
@@ -103,7 +104,7 @@ def compute_csa_integrals(x_sorted, popt, fit_info):
         The (ascending or not -- sorted internally) ppm axis the model
         was evaluated on.
     popt, fit_info :
-        As returned by :func:`nmrtools.csa_fitting.fit_csa_spectrum`.
+        As returned by :func:`opennmr.notebook.csa_fitting.fit_csa_spectrum`.
 
     Returns
     -------
@@ -112,19 +113,16 @@ def compute_csa_integrals(x_sorted, popt, fit_info):
     integrals_norm : list of float
         Each integral as a percentage of the (signed) sum across
         sites -- meaningful only when every site's integral shares
-        the same sign (see :func:`nmrtools.fitting.compute_integrals`'s
+        the same sign (see :func:`opennmr.notebook.fitting.compute_integrals`'s
         identical caveat).
     """
-    x_sorted = np.asarray(x_sorted)
-    order = np.argsort(x_sorted)
-    x_s = x_sorted[order]
+    x_s = np.sort(np.asarray(x_sorted, dtype=float))
 
-    _, components = evaluate_csa_fit(x_sorted, popt, fit_info, return_components=True)
-
-    # components[:-1] are the per-site contributions, already
-    # amplitude-scaled (components[-1] is the baseline) -- exactly the
-    # same shape as fitting.compute_integrals' `components[:-1]`.
-    integrals = [float(_trapz(np.asarray(c)[order], x_s)) for c in components[:-1]]
+    # Over each site's whole pattern, not only the part inside the spectrum.
+    wide, curves = full_line_components(
+        x_s, lambda axis: evaluate_csa_fit(axis, popt, fit_info,
+                                           return_components=True)[1][:-1])
+    integrals = [float(_trapz(c, wide)) for c in curves]
 
     total = np.sum(integrals)
     integrals_norm = [100 * a / total for a in integrals] if total != 0 else [np.nan] * len(integrals)
@@ -132,27 +130,47 @@ def compute_csa_integrals(x_sorted, popt, fit_info):
     return integrals, integrals_norm
 
 
-def compute_csa_integral_errors(popt, pcov, fit_info, integrals):
+def compute_csa_integral_errors(popt, pcov, fit_info, integrals, x=None):
     """
-    Amplitude-uncertainty-only error propagation for
-    :func:`compute_csa_integrals`, mirroring
-    :func:`nmrtools.fitting.compute_integral_errors`: treats
-    ``d_iso``/``span_or_Delta``/``skew_or_eta``/``fwhm`` as exact.
-    This is only an approximation when those are independently fitted
-    per slice (``freeze_shape=False``); it is EXACT when they are held
-    fixed (``freeze_shape=True``, the default in
-    :func:`NMR2D_fit_csa_slices`), since each site's integral is then
-    strictly linear in its own amplitude.
+    1-sigma errors of :func:`compute_csa_integrals`.
+
+    The area is linear in the amplitude. When the shape was fitted too
+    (``freeze_shape=False``) it also depends on the span, skew, width and
+    mixing fraction, which are strongly correlated with the amplitude, so
+    their full covariance is propagated (needs ``x``, the axis passed to
+    :func:`compute_csa_integrals`; their gradients are numerical).
     """
     n_sites = fit_info["n_sites"]
-    csa_params = np.asarray(popt[: 6 * n_sites]).reshape(n_sites, 6)
+    popt = np.asarray(popt, dtype=float)
+    pcov = np.asarray(pcov, dtype=float)
 
     errors = []
-    for i, row in enumerate(csa_params):
-        amplitude = row[4]
-        amp_idx = i * 6 + 4
-        sigma_A = np.sqrt(max(pcov[amp_idx, amp_idx], 0.0))
-        errors.append(np.nan if amplitude == 0 else abs(integrals[i]) * sigma_A / abs(amplitude))
+    for i in range(n_sites):
+        base = 6 * i
+        amplitude = popt[base + 4]
+        if amplitude == 0:
+            errors.append(np.nan)
+            continue
+        free = [base + k for k in (1, 2, 3, 4, 5) if pcov[base + k, base + k] > 0]
+        gradient = []
+        for j in free:
+            if j == base + 4:
+                gradient.append(integrals[i] / amplitude)
+                continue
+            if x is None:
+                raise ValueError("x is needed: shape parameters of this fit were free.")
+            step = 0.5 * np.sqrt(pcov[j, j])
+            low, high = popt.copy(), popt.copy()
+            low[j] -= step
+            high[j] += step
+            if j == base + 3:            # a width stays positive
+                low[j] = max(low[j], 0.5 * popt[j])
+            if j == base + 5:            # a fraction stays in 0..1
+                low[j], high[j] = max(low[j], 0.0), min(high[j], 1.0)
+            values = [compute_csa_integrals(x, p, fit_info)[0][i] for p in (low, high)]
+            gradient.append((values[1] - values[0]) / (high[j] - low[j]))
+        g = np.array(gradient, dtype=float)
+        errors.append(float(np.sqrt(max(g @ pcov[np.ix_(free, free)] @ g, 0.0))) if free else 0.0)
 
     return errors
 
@@ -240,11 +258,11 @@ def NMR2D_fit_csa_slices(slices, p0, mode="rows", convention="Haeberlen", static
     """
     Fit a (possibly multi-site) CSA powder lineshape to every extracted
     2D NMR slice (rows and/or columns) of a relaxation series -- the
-    CSA analogue of :func:`nmrtools.fitting.NMR2D_fit_slices`.
+    CSA analogue of :func:`opennmr.notebook.fitting.NMR2D_fit_slices`.
 
     See the module docstring for why, by default (``freeze_shape=True``),
     only one slice (``reference``) gets a full nonlinear
-    :func:`nmrtools.csa_fitting.fit_csa_spectrum` fit; every other slice
+    :func:`opennmr.notebook.csa_fitting.fit_csa_spectrum` fit; every other slice
     then fits only amplitude(s) + baseline by linear least squares with
     the shape held fixed at the reference-slice values.
 
@@ -259,11 +277,11 @@ def NMR2D_fit_csa_slices(slices, p0, mode="rows", convention="Haeberlen", static
     Parameters
     ----------
     slices : dict
-        Output of :func:`nmrtools.two_d.NMR2D_get_slices`.
+        Output of :func:`opennmr.notebook.two_d.NMR2D_get_slices`.
     p0 : dict or list of dict
         Initial CSA guess -- one site, or a list of them. See
-        :func:`nmrtools.csa_fitting.fit_csa_spectrum` /
-        :mod:`nmrtools.csa_fitting`'s module docstring. Used for the
+        :func:`opennmr.notebook.csa_fitting.fit_csa_spectrum` /
+        :mod:`opennmr.notebook.csa_fitting`'s module docstring. Used for the
         reference-slice fit only (and for every slice when
         ``freeze_shape=False``).
     mode : {'rows', 'columns', 'both'}, optional
@@ -271,7 +289,7 @@ def NMR2D_fit_csa_slices(slices, p0, mode="rows", convention="Haeberlen", static
     use_octant_symmetry, n_time, n_sidebands, subtract_residual_mean,
     powder_scheme, n_zcw, lineshape, fit_regions, baseline_regions, baseline_sigma,
     baseline_max_iter, bounds, fixed :
-        See :func:`nmrtools.csa_fitting.fit_csa_spectrum` -- used for
+        See :func:`opennmr.notebook.csa_fitting.fit_csa_spectrum` -- used for
         the reference-slice fit (and, when ``freeze_shape=False``, for
         every slice).
     normalise : bool, optional
@@ -289,16 +307,16 @@ def NMR2D_fit_csa_slices(slices, p0, mode="rows", convention="Haeberlen", static
         intensity (default -- typically the best-S/N slice), the first
         slice in ``slices``, or an explicit 0-based index (into the
         row or column group, sorted by slice position as
-        :func:`nmrtools.two_d.NMR2D_get_slices` returns them). Ignored
+        :func:`opennmr.notebook.two_d.NMR2D_get_slices` returns them). Ignored
         when ``freeze_shape=False``.
     show_report : bool, optional
         Print the reference slice's full CSA fit report (see
-        :func:`nmrtools.csa_fitting.print_csa_fit_report`). Only used
+        :func:`opennmr.notebook.csa_fitting.print_csa_fit_report`). Only used
         when ``freeze_shape=True`` (there is exactly one full nonlinear
         fit to report); when ``freeze_shape=False``, no automatic
         per-slice report is printed (to avoid flooding output for a
         long series) -- call
-        :func:`nmrtools.csa_fitting.print_csa_fit_report` yourself
+        :func:`opennmr.notebook.csa_fitting.print_csa_fit_report` yourself
         using a given slice's returned ``popt``/``pcov``/``fit_info``
         if you need one.
     show_warnings : bool, optional
@@ -309,8 +327,8 @@ def NMR2D_fit_csa_slices(slices, p0, mode="rows", convention="Haeberlen", static
     -------
     dict with keys ``"rows"`` and ``"columns"``, each a list of
     per-slice result dicts, shaped closely enough to
-    :func:`nmrtools.fitting.NMR2D_fit_slices`'s output to be used
-    interchangeably with :func:`nmrtools.relaxation.NMR2D_fit_relaxation`:
+    :func:`opennmr.notebook.fitting.NMR2D_fit_slices`'s output to be used
+    interchangeably with :func:`opennmr.notebook.relaxation.NMR2D_fit_relaxation`:
     ``slice``, ``slice_type``, ``index``, ``shift``, ``x``, ``y``,
     ``popt``, ``pcov``, ``fit_info``, ``labels``, ``integrals``,
     ``integral_errors``, ``integrals_norm``, ``fit_quality``,
@@ -455,7 +473,7 @@ def NMR2D_fit_csa_slices(slices, p0, mode="rows", convention="Haeberlen", static
                 # populated from the linear fit -- shape-parameter rows/
                 # columns (including eta) are exactly zero, correctly
                 # reflecting that they were held fixed (not "unknown"),
-                # matching nmrtools.fitting.expand_pcov's convention for
+                # matching opennmr.notebook.fitting.expand_pcov's convention for
                 # fixed parameters elsewhere in this package.
                 pcov = np.zeros_like(ref_pcov)
                 lin_idx = list(np.arange(n_sites) * 6 + 4) + [6 * n_sites, 6 * n_sites + 1]
@@ -494,7 +512,7 @@ def NMR2D_fit_csa_slices(slices, p0, mode="rows", convention="Haeberlen", static
                         print(f"[slice {s['index']}] {w}")
 
             integrals, integrals_norm = compute_csa_integrals(x_sorted, popt, fit_info)
-            errors = compute_csa_integral_errors(popt, pcov, fit_info, integrals)
+            errors = compute_csa_integral_errors(popt, pcov, fit_info, integrals, x=x_sorted)
 
             mask_full = build_region_mask(x_sorted, fit_regions) if fit_regions is not None \
                 else np.ones_like(x_sorted, dtype=bool)
@@ -564,17 +582,17 @@ def NMR2D_csa_relaxation_workflow(datapath, p0, procno=1,
     dataset where the relaxation dimension runs along F2 instead.
 
     Workflow: ``NMR2dimport -> NMR2D_get_slices -> NMR2D_fit_csa_slices
-    -> nmrtools.relaxation.NMR2D_fit_relaxation ->
-    nmrtools.relaxation.NMR2D_plot_relaxation``.
+    -> opennmr.notebook.relaxation.NMR2D_fit_relaxation ->
+    opennmr.notebook.relaxation.NMR2D_plot_relaxation``.
 
     Parameters
     ----------
     datapath : str
     p0 : dict or list of dict
-        See :func:`NMR2D_fit_csa_slices` / :mod:`nmrtools.csa_fitting`.
+        See :func:`NMR2D_fit_csa_slices` / :mod:`opennmr.notebook.csa_fitting`.
     procno : int, optional
     rows, row_shifts, row_width : optional
-        Slice selection -- see :func:`nmrtools.two_d.NMR2D_get_slices`.
+        Slice selection -- see :func:`opennmr.notebook.two_d.NMR2D_get_slices`.
     convention, static, larmor_Hz, mas_Hz, rotor_angle, n_theta, n_phi,
     use_octant_symmetry, n_time, n_sidebands, subtract_residual_mean,
     powder_scheme, n_zcw, lineshape, fit_regions, baseline_regions, baseline_sigma,
@@ -582,10 +600,10 @@ def NMR2D_csa_relaxation_workflow(datapath, p0, procno=1,
     allow_negative_intensity, freeze_shape, reference :
         See :func:`NMR2D_fit_csa_slices`.
     model, vdlist, use_errors, normalised_integrals :
-        See :func:`nmrtools.relaxation.NMR2D_fit_relaxation`.
+        See :func:`opennmr.notebook.relaxation.NMR2D_fit_relaxation`.
     relaxation_fixed : dict, optional
         Forwarded as ``fixed`` to
-        :func:`nmrtools.relaxation.NMR2D_fit_relaxation` (renamed here
+        :func:`opennmr.notebook.relaxation.NMR2D_fit_relaxation` (renamed here
         to avoid clashing with the CSA-fit ``fixed`` above, which fixes
         CSA/lineshape parameters, not relaxation-model parameters).
     show_series, show_slices, show_fit, annotate, show_report,
@@ -594,7 +612,7 @@ def NMR2D_csa_relaxation_workflow(datapath, p0, procno=1,
     annotate_ha, annotate_va, font, fontsize, pl_width, pl_height,
     tick_dir, tick_length, tick_width, tick_pad, tick_number,
     show_top_spine, show_right_spine :
-        See :func:`nmrtools.relaxation.NMR2D_relaxation_workflow` --
+        See :func:`opennmr.notebook.relaxation.NMR2D_relaxation_workflow` --
         identical meaning here. Note ``show_report`` also controls
         whether :func:`NMR2D_fit_csa_slices` prints the reference
         slice's CSA fit report.
@@ -606,7 +624,7 @@ def NMR2D_csa_relaxation_workflow(datapath, p0, procno=1,
         ``"dataset"``, ``"slices"``, ``"series"`` (output of
         :func:`NMR2D_fit_csa_slices`, ``["rows"]``),
         ``"relaxation_fits"`` (output of
-        :func:`nmrtools.relaxation.NMR2D_fit_relaxation`, filtered to
+        :func:`opennmr.notebook.relaxation.NMR2D_fit_relaxation`, filtered to
         ``show_series`` if given), ``"figure"``, ``"axes"``,
         ``"slices_figure"``, ``"slices_axes"``.
     """

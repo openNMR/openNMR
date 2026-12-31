@@ -28,7 +28,7 @@ Pipeline
 
 Referencing
 -----------
-`find_gamma`, `NUC_label` and `compute_BF1_SFO1` now live in nmrtools.utils
+`find_gamma`, `NUC_label` and `compute_BF1_SFO1` now live in opennmr.notebook.utils
 (the same helpers used by NMR1dimport / NMR1dplot in one_d.py, and by
 generate_bms_spectrum_dict in bms_spectrum.py), imported from there below,
 so a CIF-simulated spectrum references (BF1/SFO1) and labels its axis
@@ -39,17 +39,17 @@ override the table lookup entirely if needed.
 
 (Previously this module carried its own private copies of `find_gamma`,
 `NUC_label` and `compute_BF1_SFO1`, despite this same docstring already
-claiming they were "ported as-is" from nmrtools.utils -- they weren't
+claiming they were "ported as-is" from opennmr.notebook.utils -- they weren't
 imported, they were duplicated. Fixed here: this module now imports them,
 same as bms_spectrum.py does.)
 
 Plotting
 --------
 `plot_spectrum_dict`, `plot_comparison` and `plot_stacked_spectra` have
-moved to nmrtools.plotting (nothing in them was CIF-specific; they work on
+moved to opennmr.notebook.plotting (nothing in them was CIF-specific; they work on
 any dict of the shared spectrum shape, including generate_bms_spectrum_dict's
 output) and are re-imported below for backwards compatibility with existing
-`from nmrtools.pnmr_simulator import plot_spectrum_dict`-style code.
+`from opennmr.notebook.pnmr_simulator import plot_spectrum_dict`-style code.
 """
 
 from __future__ import annotations
@@ -656,7 +656,7 @@ def build_shift_table(local_envs, shift_dict, warn_missing=True, print_table=Fal
 # ===========================================================================
 # 7. Referencing: nuclide -> gamma -> BF1 / SFO1, and axis labelling
 # ===========================================================================
-# find_gamma, NUC_label and compute_BF1_SFO1 are imported from nmrtools.utils
+# find_gamma, NUC_label and compute_BF1_SFO1 are imported from opennmr.notebook.utils
 # at the top of this file (see module docstring) -- no longer defined here.
 
 

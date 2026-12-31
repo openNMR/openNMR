@@ -21,6 +21,8 @@ same matplotlib process.
 
 from __future__ import annotations
 
+import warnings
+
 import os
 
 import numpy as np
@@ -450,6 +452,30 @@ def set_colorbar_gap(fig, gap_pt) -> list:
     return done
 
 
+_substituted_fonts: set[str] = set()
+
+
+def installed_font(font):
+    """``font`` if matplotlib can draw with it, otherwise a close
+    installed substitute, warning once. Asking matplotlib for a missing
+    family (Arial on most Linux and Colab machines) repeats a "findfont"
+    message for every piece of text."""
+    if not font or not isinstance(font, str) or font in (
+            "sans-serif", "serif", "monospace", "cursive", "fantasy"):
+        return font
+    from matplotlib import font_manager
+    names = {f.name.casefold(): f.name for f in font_manager.fontManager.ttflist}
+    if font.casefold() in names:
+        return font
+    substitute = next((names[n.casefold()] for n in ("Helvetica", "Liberation Sans", "Arimo")
+                       if n.casefold() in names), "DejaVu Sans")
+    if font not in _substituted_fonts:
+        _substituted_fonts.add(font)
+        warnings.warn(f"Font {font!r} is not installed: figures use {substitute!r}.",
+                      UserWarning, stacklevel=2)
+    return substitute
+
+
 def apply_default_font(font='Arial'):
     """Set the process-wide matplotlib default typeface -- both for
     ordinary text (``font.family``/``font.sans-serif``, falling back
@@ -480,6 +506,7 @@ def apply_default_font(font='Arial'):
     also calls this, so a standalone script/notebook figure gets the
     same default typeface as the GUI, not a second one.
     """
+    font = installed_font(font)
     plt.rcParams['font.family'] = 'sans-serif'
     plt.rcParams['font.sans-serif'] = [font, 'DejaVu Sans', 'Bitstream Vera Sans', 'Arial', 'Helvetica', 'sans-serif']
     plt.rcParams['mathtext.fontset'] = 'custom'

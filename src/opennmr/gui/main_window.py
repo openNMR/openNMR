@@ -30585,8 +30585,9 @@ class MainWindow(QMainWindow):
         components = result.get("components")
         if n_sites > 1 and components:
             integrate = getattr(np, "trapezoid", None) or np.trapz  # NumPy < 2 has only trapz
-            areas = np.array([abs(integrate(np.asarray(c, dtype=float), x))
-                              for c in components[:n_sites]])
+            _labels, wide, curves = nb_series_fitting.model_components(
+                "csa", {"x": x, "popt": popt, "info": info})
+            areas = np.array([abs(integrate(c, wide)) for c in curves])
             shares = 100.0 * areas / areas.sum() if areas.sum() else np.full(n_sites, np.nan)
         else:
             shares = np.full(n_sites, 100.0)
@@ -32285,14 +32286,17 @@ class MainWindow(QMainWindow):
             regions = fit.get("regions")
         else:
             regions = fit.get("fit_regions")
-        if kind == "quadrupolar" and fit.get("components") is not None:
+        try:
+            # Re-simulated wide enough that the sites' areas are full ones.
+            labels, x, comps = nb_series_fitting.model_components(kind, fit)
+        except (KeyError, TypeError):
+            if kind != "quadrupolar" or fit.get("components") is None:
+                raise
             info = fit["info"]
             n = info["n_sites"]
             labels = list(info.get("labels") or [f"Site {k + 1}" for k in range(n)])
             x = np.asarray(fit["x"], dtype=float)
             comps = [np.asarray(c, dtype=float) for c in fit["components"][:n]]
-        else:
-            labels, x, comps = nb_series_fitting.model_components(kind, fit)
         return fit.get("row"), labels, x, comps, regions
 
     def _slice_parent_of(self, index: int):
@@ -32446,6 +32450,7 @@ class MainWindow(QMainWindow):
             rows = self._fit_slice_rows(spectrum)
             results = nb_series_fitting.fit_series_with_lineshapes(
                 spectrum, x, comps, labels, rows=rows, fit_regions=regions, kind=kind,
+                areas=nb_series_fitting.reference_areas(kind, plan["fit"]),
                 reference_row=row,
                 # a diffusion signal cannot go negative: hold the amplitudes >= 0 (PFG notes §5;
                 # relaxation recoveries legitimately cross zero, so they stay unconstrained)

@@ -540,12 +540,12 @@ def pseudo_voigt_broadening(spectrum, ppm_axis, fwhm=2.0, eta=0.5):
     Broaden `spectrum` with a pseudo-Voigt kernel of the given FWHM
     (shared between the Gaussian and Lorentzian components -- the same
     convention already used for closed-form peaks in
-    `nmrtools.fitting.pseudo_voigt`): ``eta * Lorentzian + (1 - eta) *
+    `opennmr.notebook.fitting.pseudo_voigt`): ``eta * Lorentzian + (1 - eta) *
     Gaussian``, ``eta`` in [0, 1] (0 = pure Gaussian, 1 = pure
     Lorentzian). NOTE: this `eta` is the lineshape-mixing fraction, an
     entirely different quantity from a CSA tensor's Haeberlen
     asymmetry (also conventionally called eta) -- see
-    `nmrtools.csa_fitting`'s module docstring.
+    `opennmr.notebook.csa_fitting`'s module docstring.
     """
     eta = float(np.clip(eta, 0.0, 1.0))
     if eta == 0.0:
@@ -1876,7 +1876,7 @@ def jcoupling_group_pattern(n, J_Hz, nuclide=None, spin=None, abundance=None,
     nuclide : str, optional
         Coupling-partner nuclide, e.g. '1H', '31P', '19F', '13C'.
         Used to look up `spin`/`abundance` via
-        :func:`nmrtools.utils.find_isotope_info` when those are not
+        :func:`opennmr.notebook.utils.find_isotope_info` when those are not
         given explicitly. Required unless both `spin` and
         `abundance` are given directly.
     spin : float, optional
@@ -2112,7 +2112,7 @@ def jcoupled_spectrum(center_ppm, larmor_Hz, couplings, ppm_axis, fwhm=2.0,
         Uncoupled chemical shift of the observed site, in ppm.
     larmor_Hz : float
         Observe (Larmor) frequency of the *observed* nucleus, in Hz
-        (e.g. from :func:`nmrtools.utils.compute_BF1_SFO1`) -- used
+        (e.g. from :func:`opennmr.notebook.utils.compute_BF1_SFO1`) -- used
         only to convert each line's J-coupling offset (Hz) into ppm.
     couplings : list of dict
         See :func:`combine_jcouplings`.

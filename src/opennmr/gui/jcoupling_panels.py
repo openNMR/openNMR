@@ -2411,8 +2411,7 @@ class JCouplingFitPanel(QWidget):
         larmor = r["larmor_Hz"]
         hz = larmor / 1e6
         x, mask = r["x"], r["mask"]
-        integrate = getattr(np, "trapezoid", None) or np.trapz
-        areas = np.array([abs(integrate(c[mask], x[mask])) for c in r["components"][:-1]])
+        areas = np.abs(np.array(jfit.jcoupling_full_areas(popt, info)))
         shares = 100 * areas / areas.sum() if areas.sum() else np.full(len(areas), np.nan)
 
         headers = ["Shift\n(ppm)", "J (Hz)", "FWHM\n(Hz)", "Height", "Area\n(%)", "Notation"]

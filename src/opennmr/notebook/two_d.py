@@ -13,7 +13,7 @@ Workflow
                        -> NMR2d_get_trace / NMR2D_get_slices (extract
                           rows and/or columns by index or shift)
                        -> NMR2D_plot_slices (plot extracted traces)
-                       -> hand off to nmrtools.fitting for peak fitting
+                       -> hand off to opennmr.notebook.fitting for peak fitting
                        -> NMR2D_summary_plot (combined contour +
                           slices [+ integrals] figure)
 
@@ -43,6 +43,8 @@ from matplotlib.transforms import blended_transform_factory
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 
 from .utils import find_gamma, NUC_label
+from ..io.bruker import read_processed_binary
+from ..io.jcampdx import parse_jcampdx_params
 from .plotting import (
     setup_plotting, get_stack_colormap, get_contour_cmap, downsample_2d,
     apply_tick_style, apply_spine_style, save_figure,
@@ -276,6 +278,14 @@ def NMR2dimport(datapath, procno=1, f1l=0, f1r=0, f2l=0, f2r=0, homonuclear=Fals
         f2l = max(xAxppm)
         f2r = min(xAxppm)
 
+    def _window(axis, a, b, name):
+        lo, hi = sorted((a, b))
+        inside = np.flatnonzero((axis >= lo) & (axis <= hi))
+        if inside.size == 0:
+            raise ValueError(f"No {name} points between {a} and {b} ppm: the data "
+                             f"cover {axis.min():.2f} to {axis.max():.2f} ppm.")
+        return inside[0], inside[-1] + 1
+
     if pseudo_2d:
 
         # F1 limits are interpreted as 1-based slice numbers
@@ -295,17 +305,9 @@ def NMR2dimport(datapath, procno=1, f1l=0, f1r=0, f2l=0, f2r=0, homonuclear=Fals
             f1l = max(yAxppm)
             f1r = min(yAxppm)
 
-        ylow = np.where(yAxppm <= f1l)[0][0]
-        yhigh = np.where(yAxppm <= f1r)[0][-1] + 1
+        ylow, yhigh = _window(yAxppm, f1l, f1r, "F1")
 
-        if ylow > yhigh:
-            ylow, yhigh = yhigh, ylow
-
-    xlow = np.where(xAxppm <= f2l)[0][0]
-    xhigh = np.where(xAxppm <= f2r)[0][-1] + 1
-
-    if xlow > xhigh:
-        xlow, xhigh = xhigh, xlow
+    xlow, xhigh = _window(xAxppm, f2l, f2r, "F2")
 
     xAxppm = xAxppm[xlow:xhigh]
     yAxppm = yAxppm[ylow:yhigh]
@@ -313,7 +315,7 @@ def NMR2dimport(datapath, procno=1, f1l=0, f1r=0, f2l=0, f2r=0, homonuclear=Fals
 
     # ----- read and reshape the binary spectrum -----
 
-    real_spectrum = np.fromfile(real_spectrum_path, dtype='<i4')
+    real_spectrum = read_processed_binary(real_spectrum_path, parse_jcampdx_params(procs))
 
     if XDIM_F1 == 1:
         real_spectrum_2d = real_spectrum.reshape([int(SI_2), int(SI)])
@@ -332,11 +334,12 @@ def NMR2dimport(datapath, procno=1, f1l=0, f1r=0, f2l=0, f2r=0, homonuclear=Fals
             for b in blocks
         ])
 
-    real_spectrum_2d = real_spectrum_2d[ylow:yhigh, xlow:xhigh]
-
+    # Roll before cropping, so points do not wrap around inside the window.
     if GRPDLY != 0:
         nshift = int(np.floor(GRPDLY))
         real_spectrum_2d = np.roll(real_spectrum_2d, -nshift, axis=1)
+
+    real_spectrum_2d = real_spectrum_2d[ylow:yhigh, xlow:xhigh]
 
     results = {
         "spectrum": real_spectrum_2d,
@@ -393,7 +396,7 @@ def _prepare_2d_contour(dataset, contour_fraction_x=0.25, contour_fraction_y=0.2
     compute log-spaced contour levels. Internal helper used by both
     :func:`NMR2Dplotter` and :func:`NMR2D_overlay_plot` -- kept as one
     source of truth rather than duplicated inline in each (see
-    :mod:`nmrtools.plotting`'s own docstring for why that matters:
+    :mod:`opennmr.notebook.plotting`'s own docstring for why that matters:
     exactly this kind of duplication is how the 1D/2D rcParams and
     colour-mapping logic silently diverged before).
 
@@ -616,7 +619,7 @@ def _warn_external_projection(dataset, source, dimension):
 def _resolve_external_projection(source, lo, hi, import_kwargs=None):
     """
     Resolve an "external" 1D projection trace -- the output of
-    :func:`nmrtools.one_d.NMR1dimport`, or a Bruker experiment path
+    :func:`opennmr.notebook.one_d.NMR1dimport`, or a Bruker experiment path
     that is imported internally -- to plain ``(x_ppm, intensity)``
     arrays, cropped to ``[lo, hi]`` ppm. Internal helper for
     :func:`NMR2Dplotter`'s ``f1_external_projection``/
@@ -975,12 +978,12 @@ def NMR2Dplotter(dataset, procno=1, f1l=0.0, f1r=0.0, f2l=0.0, f2r=0.0, homonucl
         any range implied by ``f2l``/``f2r`` and ``f1l``/``f1r``.
 
     font, fontsize : optional
-        Typeface settings, see :func:`nmrtools.plotting.setup_plotting`.
+        Typeface settings, see :func:`opennmr.notebook.plotting.setup_plotting`.
         Only applied when ``ax`` is not given (see below).
 
     output_format : {'', 'manuscript', 'presentation'}, optional
         Predefined figure formatting, see
-        :func:`nmrtools.plotting.setup_plotting`. Only applied when
+        :func:`opennmr.notebook.plotting.setup_plotting`. Only applied when
         ``ax`` is not given.
 
     ax : matplotlib.axes.Axes, optional
@@ -992,7 +995,7 @@ def NMR2Dplotter(dataset, procno=1, f1l=0.0, f1r=0.0, f2l=0.0, f2r=0.0, homonucl
         affect the whole (shared) figure.
 
     save_fig : bool, optional
-        If True, save the figure (see :func:`nmrtools.plotting.save_figure`).
+        If True, save the figure (see :func:`opennmr.notebook.plotting.save_figure`).
         Default False. Only applies when ``ax`` is not given.
 
     fig_name : str, optional
@@ -1338,15 +1341,15 @@ def NMR2D_multi_plot(datasets, layout="row", panel_kwargs=None, titles=None,
         resolved grid shape.
 
     font, fontsize : optional
-        Typeface settings, see :func:`nmrtools.plotting.setup_plotting`.
+        Typeface settings, see :func:`opennmr.notebook.plotting.setup_plotting`.
         Applied to the whole (shared) figure.
 
     output_format : {'', 'manuscript', 'presentation'}, optional
         Predefined figure formatting, see
-        :func:`nmrtools.plotting.setup_plotting`.
+        :func:`opennmr.notebook.plotting.setup_plotting`.
 
     save_fig : bool, optional
-        If True, save the figure (see :func:`nmrtools.plotting.save_figure`).
+        If True, save the figure (see :func:`opennmr.notebook.plotting.save_figure`).
         Default False.
 
     fig_name : str, optional
@@ -1528,7 +1531,7 @@ def NMR2D_overlay_plot(datasets, procno=1, f1l=0.0, f1r=0.0, f2l=0.0, f2r=0.0, h
 
     colours : {'diverging'} or list of str, optional
         ``'diverging'`` (default): colours drawn from
-        :func:`nmrtools.plotting.get_stack_colormap`'s four-stop
+        :func:`opennmr.notebook.plotting.get_stack_colormap`'s four-stop
         brown/teal diverging map, spaced evenly across ``datasets``.
         Otherwise, an explicit list of matplotlib colours (e.g.
         ``['blue', 'red']``), one per dataset, in the same order.
@@ -2150,7 +2153,7 @@ def NMR2D_get_slices(dataset, rows=None, row_shifts=None, row_width=1,
 def prepare_trace_for_fit(trace, normalise=True):
     """
     Convert an extracted 2D trace (see :func:`NMR2d_get_trace`) into
-    the dictionary format expected by ``nmrtools.fitting``'s 1D
+    the dictionary format expected by ``opennmr.notebook.fitting``'s 1D
     fitting routines.
 
     Parameters
@@ -2166,7 +2169,7 @@ def prepare_trace_for_fit(trace, normalise=True):
     -------
     dict with keys ``x_ppm``, ``real_spectrum``,
     ``normalised_real_spectrum``, ``nuclide``, ``SFO1`` -- directly
-    compatible with :func:`nmrtools.fitting.fit_spectrum` and related
+    compatible with :func:`opennmr.notebook.fitting.fit_spectrum` and related
     functions.
     """
 
@@ -2269,8 +2272,8 @@ def NMR2D_plot_slices(slices, mode="rows", fits=None, show_fits=False,
         components. Each entry is duck-typed: it only needs ``"x"``
         and ``"y_fit"`` (and optionally ``"components"``, a list of
         per-peak arrays) -- this module does not import
-        ``nmrtools.fitting``, so any dict with that shape works,
-        including the output of :func:`nmrtools.fitting.NMR2D_fit_slices`.
+        ``opennmr.notebook.fitting``, so any dict with that shape works,
+        including the output of :func:`opennmr.notebook.fitting.NMR2D_fit_slices`.
         For ``mode='both'``, the same ``fits`` list is forwarded to
         both the rows and columns calls.
 
@@ -2278,7 +2281,7 @@ def NMR2D_plot_slices(slices, mode="rows", fits=None, show_fits=False,
         Overlay the fitted curve / individual peak components.
 
     colour_spectra : optional
-        See :func:`nmrtools.plotting.get_stack_colormap`.
+        See :func:`opennmr.notebook.plotting.get_stack_colormap`.
 
     offset_scale : float, optional
         Vertical spacing between traces, as a fraction of each trace's
@@ -2357,7 +2360,7 @@ def NMR2D_plot_slices(slices, mode="rows", fits=None, show_fits=False,
     label_fontsize : float, optional
         For ``label_style='text'`` only: font size for the labels.
         Defaults to the current ``axes.labelsize`` rcParam (i.e. the
-        shared ``fontsize`` from :func:`nmrtools.plotting.setup_plotting`).
+        shared ``fontsize`` from :func:`opennmr.notebook.plotting.setup_plotting`).
 
     legend_kwargs : dict, optional
         For ``label_style='legend'`` only: extra keyword arguments
@@ -2403,16 +2406,16 @@ def NMR2D_plot_slices(slices, mode="rows", fits=None, show_fits=False,
         Figure size in inches. Only applied when ``ax`` is not given.
 
     font, fontsize : optional
-        Typeface settings, see :func:`nmrtools.plotting.setup_plotting`.
+        Typeface settings, see :func:`opennmr.notebook.plotting.setup_plotting`.
         Only applied when ``ax`` is not given.
 
     output_format : {'', 'manuscript', 'presentation'}, optional
         Predefined figure formatting, see
-        :func:`nmrtools.plotting.setup_plotting`. Only applied when
+        :func:`opennmr.notebook.plotting.setup_plotting`. Only applied when
         ``ax`` is not given.
 
     save_fig : bool, optional
-        If True, save the figure (see :func:`nmrtools.plotting.save_figure`).
+        If True, save the figure (see :func:`opennmr.notebook.plotting.save_figure`).
         Default False. Only applies when ``ax`` is not given. For
         ``mode='both'`` with no ``ax``, both figures are saved, as
         ``f"{fig_name}_rows"`` and ``f"{fig_name}_columns"``.
@@ -2700,12 +2703,12 @@ def NMR2D_summary_plot(dataset, slices=None, fits=None, integrals=None,
     their integrals, arranged in a row, column, or grid.
 
     This keeps ``two_d`` self-contained (no dependency on
-    ``nmrtools.fitting``): the integrals panel is generic, plotting
+    ``opennmr.notebook.fitting``): the integrals panel is generic, plotting
     whatever curves you pass it. To combine a contour with *fitted*
-    slice integrals, run :func:`nmrtools.fitting.NMR2D_fit_slices`
+    slice integrals, run :func:`opennmr.notebook.fitting.NMR2D_fit_slices`
     first and pass its integral output through ``integrals`` (see
     that function's docstring for the expected format), or use
-    :func:`nmrtools.fitting.NMR2D_workflow`, which does this for you
+    :func:`opennmr.notebook.fitting.NMR2D_workflow`, which does this for you
     end-to-end.
 
     Parameters
@@ -2864,7 +2867,7 @@ def NMR2D_summary_plot(dataset, slices=None, fits=None, integrals=None,
         ``tick_number``, etc. all work the same way.
 
     font, fontsize : optional
-        Typeface settings, see :func:`nmrtools.plotting.setup_plotting`.
+        Typeface settings, see :func:`opennmr.notebook.plotting.setup_plotting`.
         Applied to the whole (shared) figure via ``setup_plotting``,
         and also forwarded as the default ``font``/``fontsize`` for
         the contour and slices panels (an explicit ``font``/
@@ -2875,10 +2878,10 @@ def NMR2D_summary_plot(dataset, slices=None, fits=None, integrals=None,
 
     output_format : {'', 'manuscript', 'presentation'}, optional
         Predefined figure formatting, see
-        :func:`nmrtools.plotting.setup_plotting`.
+        :func:`opennmr.notebook.plotting.setup_plotting`.
 
     save_fig : bool, optional
-        If True, save the figure (see :func:`nmrtools.plotting.save_figure`).
+        If True, save the figure (see :func:`opennmr.notebook.plotting.save_figure`).
         Default False.
 
     fig_name : str, optional

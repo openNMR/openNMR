@@ -263,7 +263,7 @@ def find_isotope_info(isotope):
     info = find_isotope_info(isotope)
 
     Convenience lookup returning everything the J-coupling multiplet
-    machinery (see :func:`nmrtools.simulations.jcoupled_multiplet`)
+    machinery (see :func:`opennmr.notebook.simulations.jcoupled_multiplet`)
     needs for a given nuclide in one call, drawn from the same
     ``_GAMMA_TABLE`` used by :func:`find_gamma` (so it never drifts out
     of sync with it) plus the natural-abundance column added alongside
@@ -310,7 +310,7 @@ def find_abundance(isotope):
 
     Natural isotopic abundance (in %) for a given nuclide, e.g. for
     working out relative J-coupling multiplet/satellite intensities
-    (see :func:`nmrtools.simulations.jcoupled_multiplet`): a spin
+    (see :func:`opennmr.notebook.simulations.jcoupled_multiplet`): a spin
     coupled to a partner of low natural abundance (e.g. 13C, 1.07%)
     shows that coupling as a pair of small satellites either side of a
     much taller uncoupled centreband, whereas a partner at ~100%
@@ -335,7 +335,7 @@ def compute_BF1_SFO1(nuclide: str, B0_tesla: float, offset_ppm: float = 0.0,
     Compute (BF1, SFO1, nuclide) in MHz for a given nuclide and field
     strength, from the same gyromagnetic-ratio lookup (find_gamma) used
     by NMR1dimport/NMR1dplot (one_d.py) -- the single place every
-    *_spectrum_dict producer in nmrtools (experimental import, CIF-pNMR
+    *_spectrum_dict producer in opennmr.notebook (experimental import, CIF-pNMR
     prediction, BMS shift simulation) goes for referencing, so a
     simulated spectrum references identically to an imported experimental
     one, and adding a new predictor never means adding a new copy of this
@@ -498,13 +498,34 @@ def read_vdlist(datapath, vdlist_name="vdlist"):
 _ARRAY_PARAMS = ("P", "D", "CNST", "L")
 
 
+def normalise_to_peak(values):
+    """``values`` divided by their largest absolute value, so the zero
+    line stays at zero and negative peaks stay negative. All-zero or
+    empty input is returned unchanged."""
+    values = np.asarray(values, dtype=float)
+    peak = float(np.max(np.abs(values))) if values.size else 0.0
+    return values / peak if peak else values
+
+
+def broadcast_per_spectrum(values, count, name):
+    """A per-spectrum option as a list of ``count`` entries: one value
+    applies to every spectrum, otherwise the length must match."""
+    values = list(values) if isinstance(values, (list, tuple, np.ndarray)) else [values]
+    if len(values) == 1:
+        return values * count
+    if len(values) != count:
+        raise ValueError(f"{name} has {len(values)} entries for {count} spectra: "
+                         f"give one value, or one per spectrum.")
+    return values
+
+
 def read_bruker_metadata(acqus_path):
     """
     Single source of truth for Bruker acquisition metadata.
 
     Parses a Bruker JCAMP-DX parameter file (``acqus``, ``acqu2s``,
     ``acqu3s``, ...) and returns the parameters needed elsewhere in
-    nmrtools.
+    opennmr.notebook.
 
     Returns
     -------
@@ -617,12 +638,12 @@ def read_bruker_fid(data_path, meta=None, fid_name="fid"):
     """
     Read a raw Bruker time-domain FID (or single-row ``ser``) file.
 
-    Unlike :func:`nmrtools.one_d.NMR1dimport`, which reads the
+    Unlike :func:`opennmr.notebook.one_d.NMR1dimport`, which reads the
     already-processed ``1r``/``1i`` spectrum from ``pdata``, this
     reads the raw digitised time-domain signal directly out of the
     top-level experiment directory -- needed for anything that has to
     reprocess the FID itself, such as CPMG echo-train splitting (see
-    :func:`nmrtools.one_d.CPMGprocess`).
+    :func:`opennmr.notebook.one_d.CPMGprocess`).
 
     Parameters
     ----------
